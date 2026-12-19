@@ -12,11 +12,12 @@ export const KIND_MASK = {
 
 // scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
 export function buildTrack({ id, name, length, items, scale = 1 }) {
-  const obstacles = [], ramps = [], turns = [];
+  const obstacles = [], ramps = [], turns = [], slopes = [];
   length *= scale;
   for (const raw of items) {
     const it = { ...raw, s: raw.s * scale };
     if (it.kind === 'turn') turns.push({ s: it.s, dir: it.dir });
+    else if (it.kind === 'slope') slopes.push({ s: it.s, len: it.len * scale, grade: it.grade });
     else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
       obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? (it.kind === 'wall' ? 6 : 1.5), kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
@@ -24,7 +25,26 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
   }
   obstacles.sort((a, b) => a.s - b.s);
   turns.sort((a, b) => a.s - b.s);
-  return { id, name, length, obstacles, ramps, turns };
+  slopes.sort((a, b) => a.s - b.s);
+  const track = { id, name, length, obstacles, ramps, turns, slopes, heights: [0] };
+  // Quota del terreno, un campione al metro (la pendenza è dolce: basta il metodo dei trapezi).
+  for (let i = 1; i <= Math.ceil(length) + 1; i++) track.heights.push(track.heights[i - 1] + (gradeAt(track, i - 1) + gradeAt(track, i)) / 2);
+  return track;
+}
+
+// Pendenza nel punto s: positiva in salita, negativa in discesa. Entra ed esce in modo graduale (dossi arrotondati).
+export function gradeAt(track, s) {
+  for (const sl of track.slopes) {
+    if (s <= sl.s || s >= sl.s + sl.len) continue;
+    const e = Math.min(12, sl.len / 3);
+    return sl.grade * Math.min(1, (s - sl.s) / e, (sl.s + sl.len - s) / e);
+  }
+  return 0;
+}
+// Quota del terreno nel punto s, in metri rispetto alla partenza.
+export function heightAt(track, s) {
+  const h = track.heights, x = Math.max(0, Math.min(h.length - 1, s)), i = Math.min(h.length - 2, Math.floor(x));
+  return h[i] + (h[i + 1] - h[i]) * (x - i);
 }
 
 // Nessun ostacolo ambientale nella zona riservata alla svolta (proposta di prova, sezione 02).
@@ -39,7 +59,7 @@ export function checkTrack(track, cfg) {
   return problems;
 }
 
-// Pista campione: 1200 m, cioè 60 secondi alla velocità di crociera. Tre corsie, due rampe, tre strettoie.
+// Pista campione: 1200 m. Tre corsie, due rampe, tre strettoie, una salita e una discesa.
 // Per ora è un rettilineo: le curve (doppio swipe) restano nelle regole ma non su questa pista.
 export const SAMPLE_TRACK = buildTrack({
   id: 'campione-1',
@@ -47,6 +67,8 @@ export const SAMPLE_TRACK = buildTrack({
   length: 600,
   scale: 2,
   items: [
+    { s: 195, kind: 'slope', len: 55, grade: 0.12 }, // salita: dal metro 390 al 500, il dosso nasconde ciò che segue
+    { s: 400, kind: 'slope', len: 60, grade: -0.12 }, // discesa: dal metro 800 al 920, non si vede finché non ci si affaccia
     { s: 40, kind: 'low', lanes: [1] },
     { s: 60, kind: 'wall', lanes: [0] },
     { s: 80, kind: 'high', lanes: [1] },

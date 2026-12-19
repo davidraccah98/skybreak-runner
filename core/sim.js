@@ -3,6 +3,7 @@
 
 import { CARDS, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
+import { gradeAt } from './track.js';
 
 const EPS = 1e-9;
 
@@ -21,7 +22,7 @@ function makeRunner(id, deck, seed, cfg, deal) {
   const r = {
     id, rs: seed | 0,
     s: 0, lane: 1, x: 1, y: 0, vy: 0, slideT: 0, fastFall: false, slideOnLand: false,
-    jumpBuf: -1, mods: [], hitAt: -1, clearS: -1, shieldUntil: -1,
+    jumpBuf: -1, mods: [], hitAt: -1, streakFrom: 0, clearS: -1, shieldUntil: -1,
     turnIdx: 0, turnSwipes: 0, turned: false,
     mana: cfg.manaStart, hand: [], reserve: [],
     finished: null, dead: false,
@@ -50,9 +51,15 @@ export function createMatch({ track, decks, seed = 1, config = {}, deal = null }
   };
 }
 
+// Slancio: da 1 a streak.max in streak.time secondi senza urti.
+export function streakOf(state, r) {
+  const { max, time } = state.cfg.streak;
+  return 1 + (max - 1) * Math.min(1, Math.max(0, state.t - r.streakFrom) / time);
+}
+
 export function speedOf(state, r) {
   const { cfg } = state;
-  let m = 1;
+  let m = streakOf(state, r) * (1 - cfg.slope.k * gradeAt(state.track, r.s));
   for (const e of r.mods) if (state.t < e.until) m *= e.mult; // PROVA: più copie si moltiplicano
   if (r.hitAt >= 0) {
     const k = (state.t - r.hitAt - cfg.hit.stun) / cfg.hit.recover;
@@ -145,7 +152,7 @@ function land(r, cfg) {
 function ordinaryHit(state, r, p, endS, what) {
   const { cfg } = state;
   r.s = Math.max(r.s, endS + cfg.hit.skip); // riparte oltre l'ostacolo, rallentato
-  r.clearS = r.s; r.hitAt = state.t;
+  r.clearS = r.s; r.hitAt = state.t; r.streakFrom = state.t; // lo slancio riparte da zero
   r.y = 0; r.vy = 0; r.slideT = 0; r.fastFall = false; r.slideOnLand = false; r.jumpBuf = -1; r.x = r.lane;
   r.stats.hits++;
   emit(state, 'hit', p, { what });

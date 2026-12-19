@@ -2,15 +2,20 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.3',
+  version: 'runner-0.4',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
-  cruise: 20, // velocità di crociera, m/s (la pista campione resta da 60 secondi)
+  cruise: 20, // velocità di crociera, m/s (1200 m in 60 secondi, senza contare slancio e pendenze)
+
+  // Slancio: finché non si urta nulla la velocità cresce piano, fino a max dopo time secondi. Un urto la riporta a 1.
+  streak: { max: 1.5, time: 60 },
+  // Pendenze: moltiplicatore = 1 − k × pendenza. Con k 1,2 una salita al 12% toglie il 14%, una discesa lo aggiunge.
+  slope: { k: 1.2 },
 
   laneChange: 0.16, // durata di un cambio corsia, s
   jumpTime: 1.15, // durata di un salto, s
   jumpHeight: 2.1, // altezza massima del salto, m
   airThreshold: 0.5, // sopra questa altezza il corridore occupa la riga "Salto"
-  slideTime: 1.2, // durata di una scivolata, s
+  slideTime: 0.95, // durata di una scivolata, s
   fastFallSpeed: 32, // discesa accelerata con swipe in basso in volo, m/s
   rampTime: 1.6, // durata del volo da una rampa, s
 

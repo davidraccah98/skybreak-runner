@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, cellOf, inTurnZone, isStunned,
   createBot, botActions,
 } from './core/index.js';
 
@@ -186,7 +186,11 @@ function updateHud(now) {
   const gap = me.s - rival.s, fxs = [];
   if (match.t < me.shieldUntil) fxs.push('🛡 Scudo');
   for (const m of me.mods) fxs.push(m.mult > 1 ? '⚡ Scatto' : '⚓ Zavorra');
+  const grade = gradeAt(match.track, me.s);
+  if (grade > 0.01) fxs.push('▲ Salita'); else if (grade < -0.01) fxs.push('▼ Discesa');
+  const kmh = Math.round(speedOf(match, me) * 3.6), streak = Math.round((streakOf(match, me) - 1) * 100);
   $('status').innerHTML = `${match.t.toFixed(1)} s<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>
+    <small>${kmh} km/h · slancio +${streak}%</small>
     <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${now < ui.rivalNoteT ? ui.rivalNote : ''}</small>`;
   const hint = $('turn-hint');
   if (inTurnZone(match, me)) {
@@ -211,7 +215,7 @@ function onEvents(events, now) {
 }
 
 // ───────── Disegno della strada ─────────
-const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, CAM_BACK = 9, FAR = 190;
+const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, CAM_BACK = 9, FAR = 190, SEG = 4, GROUND_HALF = 70;
 const BAND = [[1.0, 2.3], [0.45, 1.0], [0, 0.45]]; // riga 0 Salto, 1 Corsa, 2 Scivolata: altezze in metri
 const ENV_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8' };
 let W = 0, H = 0, view = null;
@@ -229,9 +233,13 @@ addEventListener('resize', resize);
 const ease = (x) => { const f = Math.floor(x), t = x - f; return f + t * t * (3 - 2 * t); }; // cambio corsia morbido
 const laneX = (x) => (x - 1) * LANE_W;
 const pose = { slide: 0, squash: 0, wasAir: false };
+// Y è l'altezza sopra il terreno in quel punto. La visuale resta orizzontale: è la strada che sale e scende,
+// quindi un dosso nasconde ciò che sta oltre e una discesa non si vede finché non ci si affaccia.
+const terrain = { s: 0, h: 0 };
+const ground = (d) => heightAt(match.track, terrain.s + d) - terrain.h;
 function proj(X, Y, d) {
   const k = view.F / Math.max(0.6, d + CAM_BACK);
-  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y) * k, k };
+  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y - ground(d)) * k, k };
 }
 function quad(pts, fill) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
 function shade(hex, f) { const n = parseInt(hex.slice(1), 16); const c = (s) => clamp(Math.round(((n >> s) & 255) * f), 0, 255); return `rgb(${c(16)},${c(8)},${c(0)})`; }
@@ -327,8 +335,31 @@ function drawRunner(r, now, dtReal) {
   ctx.restore();
 }
 
+// Un tratto di strada di SEG metri. La strada si disegna a tratti, dal più lontano al più vicino insieme agli
+// ostacoli: così un tratto vicino copre quello che gli sta dietro.
+function drawSegment(m, a, b, s, turn) {
+  const odd = ((Math.floor(m / 8) % 2) + 2) % 2, bb = b + 0.15, g = gradeAt(match.track, m + SEG / 2);
+  quad([proj(-GROUND_HALF, 0, a), proj(GROUND_HALF, 0, a), proj(GROUND_HALF, 0, bb), proj(-GROUND_HALF, 0, bb)], odd ? '#0d1530' : '#0a0f1f');
+  const tint = g > 0.01 ? ['#3b2f2a', '#33291f'] : g < -0.01 ? ['#1e3a4a', '#1a3340'] : ['#1e293b', '#1b2536'];
+  quad([proj(-ROAD_HALF, 0, a), proj(ROAD_HALF, 0, a), proj(ROAD_HALF, 0, bb), proj(-ROAD_HALF, 0, bb)], tint[odd]);
+  if (turn && m + SEG > turn.s - match.cfg.turn.zone) { // zona riservata alla svolta
+    quad([proj(-ROAD_HALF, 0, a), proj(ROAD_HALF, 0, a), proj(ROAD_HALF, 0, bb), proj(-ROAD_HALF, 0, bb)], '#fde04733');
+    if (m % 8 === 0) { const d = m - s, p0 = proj(-turn.dir * 0.9, 0, d), p1 = proj(turn.dir * 0.9, 0, d + 0.9), p2 = proj(-turn.dir * 0.9, 0, d + 1.8); ctx.strokeStyle = '#fde047'; ctx.lineWidth = Math.max(1.5, p0.k * 0.12); ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+  }
+  for (const e of [-ROAD_HALF, ROAD_HALF]) { const p0 = proj(e, 0, a), p1 = proj(e, 0, bb); ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke(); }
+  if (m % 8 === 0 && m - s + 3 > a) for (const e of [-LANE_W / 2, LANE_W / 2]) {
+    const p0 = proj(e, 0, Math.max(a, m - s)), p1 = proj(e, 0, m - s + 3);
+    ctx.strokeStyle = '#ffffff55'; ctx.lineWidth = Math.max(1, p0.k * 0.05); ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+  }
+  if (m % 16 === 0 && m - s > a) for (const e of [-1, 1]) { // paletti ai bordi: danno il senso della velocità e della pendenza
+    const p0 = proj(e * (ROAD_HALF + 0.5), 0, m - s), p1 = proj(e * (ROAD_HALF + 0.5), 1.1, m - s);
+    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = Math.max(1, p0.k * 0.08); ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+  }
+}
+
 function render(now, dtReal) {
   const me = match.runners[0], s = me.s, track = match.track;
+  terrain.s = s; terrain.h = heightAt(track, s);
   view.camX += (laneX(ease(me.x)) * 0.55 - view.camX) * Math.min(1, dtReal * 10);
   view.camY += (me.y * 0.3 - view.camY) * Math.min(1, dtReal * 12); // la visuale segue un po' il salto
   fx.rot *= Math.exp(-dtReal * 6);
@@ -344,26 +375,12 @@ function render(now, dtReal) {
   const turn = track.turns[me.turnIdx], near = -CAM_BACK + 0.8;
   const cut = turn && !me.turned ? turn.s - s : Infinity; // oltre la curva non si vede finché non si svolta
   const far = Math.min(FAR, cut, track.length - s + 12);
-  if (far > near) {
-    quad([proj(-ROAD_HALF, 0, near), proj(ROAD_HALF, 0, near), proj(ROAD_HALF, 0, far), proj(-ROAD_HALF, 0, far)], '#1e293b');
-    if (turn && !me.turned) { // zona riservata alla svolta
-      const z0 = Math.max(near, turn.s - match.cfg.turn.zone - s);
-      if (z0 < far) {
-        quad([proj(-ROAD_HALF, 0, z0), proj(ROAD_HALF, 0, z0), proj(ROAD_HALF, 0, far), proj(-ROAD_HALF, 0, far)], '#fde04733');
-        for (let m = Math.ceil((s + z0) / 6) * 6; m < s + far; m += 6) {
-          const d = m - s, a = proj(-turn.dir * 0.9, 0, d), b = proj(turn.dir * 0.9, 0, d + 0.9), c = proj(-turn.dir * 0.9, 0, d + 1.8);
-          ctx.strokeStyle = '#fde047'; ctx.lineWidth = Math.max(1.5, a.k * 0.12); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.stroke();
-        }
-      }
-    }
-    for (const e of [-ROAD_HALF, ROAD_HALF]) { const a = proj(e, 0, near), b = proj(e, 0, far); ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
-    for (let m = Math.ceil((s + near) / 8) * 8; m < s + far; m += 8) for (const e of [-LANE_W / 2, LANE_W / 2]) {
-      const a = proj(e, 0, m - s), b = proj(e, 0, Math.min(far, m - s + 3));
-      ctx.strokeStyle = '#ffffff55'; ctx.lineWidth = Math.max(1, a.k * 0.05); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    }
-  }
-
   const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
+  const zoneTurn = turn && !me.turned ? turn : null;
+  for (let m = Math.floor((s + near) / SEG) * SEG; m < s + far; m += SEG) {
+    const a = Math.max(near, m - s), b = Math.min(far, m + SEG - s);
+    if (b > a) items.push({ d: b - 0.001, draw: () => drawSegment(m, a, b, s, zoneTurn) });
+  }
   const visible = (d, len = 0) => d + len > 0.3 && d < far; // ciò che è alle spalle non si disegna
   for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => drawEnv(o, d) }); }
   for (const tr of match.traps) {
@@ -395,7 +412,7 @@ function render(now, dtReal) {
     ctx.fillText(turn.dir > 0 ? '»»' : '««', c.x, c.y);
   } });
   const fd = track.length - s;
-  if (visible(fd, 2)) items.push({ d: fd + 5, draw: () => {
+  if (visible(fd, 2)) items.push({ d: fd - 0.002, draw: () => {
     for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) {
       const x0 = -ROAD_HALF + (i * ROAD_HALF) / 3, x1 = x0 + ROAD_HALF / 3;
       quad([proj(x0, 0, fd + j), proj(x1, 0, fd + j), proj(x1, 0, fd + j + 1), proj(x0, 0, fd + j + 1)], (i + j) % 2 ? '#fff' : '#111');
@@ -404,7 +421,7 @@ function render(now, dtReal) {
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.draw();
 
-  if (speedOf(match, me) > match.cfg.cruise * 1.05) { // scie quando si accelera
+  if (me.mods.some((e) => e.mult > 1 && match.t < e.until)) { // scie durante lo Scatto
     ctx.strokeStyle = '#ffffff66'; ctx.lineWidth = 2;
     for (let i = 0; i < 10; i++) { const x = ((i * 97 + now * 900) % (W * 1.2)) - W * 0.1, y = (i * 53) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (x - W / 2) * 0.12, y + (y - view.horizon) * 0.12); ctx.stroke(); }
   }
