@@ -31,7 +31,7 @@ export function botActions(state, p, bot) {
       if (!bot.seen.has(first.id)) bot.seen.set(first.id, rnd(bot) < bot.err ? 'miss' : 'see');
       if (bot.seen.get(first.id) === 'see') {
         let mask = 0, lethal = false;
-        for (const h of hazards) if (h.s <= first.s + 1.5) { mask |= h.mask; lethal ||= h.lethal; }
+        for (const h of hazards) if (h.s <= first.s + 3) { mask |= h.mask; lethal ||= h.lethal; }
         let best = null;
         for (let lane = 0; lane < 3; lane++) for (let row = 0; row < 3; row++) {
           if (mask & (1 << (row * 3 + lane))) continue;

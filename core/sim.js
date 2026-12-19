@@ -21,7 +21,7 @@ function makeRunner(id, deck, seed, cfg, deal) {
   const r = {
     id, rs: seed | 0,
     s: 0, lane: 1, x: 1, y: 0, vy: 0, slideT: 0, fastFall: false, slideOnLand: false,
-    mods: [], hitAt: -1, clearS: -1, shieldUntil: -1,
+    jumpBuf: -1, mods: [], hitAt: -1, clearS: -1, shieldUntil: -1,
     turnIdx: 0, turnSwipes: 0, turned: false,
     mana: cfg.manaStart, hand: [], reserve: [],
     finished: null, dead: false,
@@ -98,7 +98,7 @@ export function act(state, p, a) {
     return { ok: true };
   }
   if (a.type === 'jump') {
-    if (r.y > 0 || r.vy > 0) return { ok: false, reason: 'in volo' };
+    if (r.y > 0 || r.vy > 0) { r.jumpBuf = state.t + cfg.inputBuffer; return { ok: false, reason: 'in volo' }; }
     r.vy = (4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0; // anche da una scivolata in corso
     return { ok: true };
   }
@@ -124,7 +124,7 @@ function playCard(state, p, slot, place) {
     // Posizione = posizione del rivale al lancio + velocità di crociera × anticipo. Poi non insegue.
     const s = rival.s + cfg.cruise * card.lead;
     if (s >= track.length && cfg.trapBeyondFinish === 'block') return { ok: false, reason: 'oltre il traguardo' };
-    state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s, len: 1, mask, lethal: !!card.lethal, castAt: state.t, activeAt: state.t + card.arm });
+    state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s, len: cfg.trapLen, mask, lethal: !!card.lethal, castAt: state.t, activeAt: state.t + card.arm });
   } else if (card.family === 'boost') r.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
   else if (card.family === 'penalty') rival.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
   else if (card.family === 'defense') r.shieldUntil = state.t + card.duration; // PROVA: una seconda copia rinnova la durata
@@ -147,7 +147,7 @@ function ordinaryHit(state, r, p, endS, what) {
   const { cfg } = state;
   r.s = Math.max(r.s, endS + cfg.hit.skip); // riparte oltre l'ostacolo, rallentato
   r.clearS = r.s; r.hitAt = state.t;
-  r.y = 0; r.vy = 0; r.slideT = 0; r.fastFall = false; r.slideOnLand = false; r.x = r.lane;
+  r.y = 0; r.vy = 0; r.slideT = 0; r.fastFall = false; r.slideOnLand = false; r.jumpBuf = -1; r.x = r.lane;
   r.stats.hits++;
   emit(state, 'hit', p, { what });
 }
@@ -167,7 +167,11 @@ function stepRunner(state, p) {
     const g = (8 * cfg.jumpHeight) / (cfg.jumpTime * cfg.jumpTime);
     r.vy = r.fastFall ? -cfg.fastFallSpeed : r.vy - g * dt;
     r.y += r.vy * dt;
-    if (r.y <= 0) land(r, cfg);
+    if (r.y <= 0) {
+      land(r, cfg);
+      if (state.t <= r.jumpBuf) { r.vy = (4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0; } // salto messo in coda
+      r.jumpBuf = -1;
+    }
   } else if (r.slideT > 0) r.slideT = Math.max(0, r.slideT - dt);
 
   const v = speedOf(state, r), prevS = r.s;

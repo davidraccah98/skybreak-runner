@@ -10,13 +10,16 @@ export const KIND_MASK = {
   wall: (lane) => col(lane), // muro: si cambia corsia
 };
 
-export function buildTrack({ id, name, length, items }) {
+// scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
+export function buildTrack({ id, name, length, items, scale = 1 }) {
   const obstacles = [], ramps = [], turns = [];
-  for (const it of items) {
+  length *= scale;
+  for (const raw of items) {
+    const it = { ...raw, s: raw.s * scale };
     if (it.kind === 'turn') turns.push({ s: it.s, dir: it.dir });
-    else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 4, lane: it.lane });
+    else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
-      obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? 1, kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
+      obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? 1.5, kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
     }
   }
   obstacles.sort((a, b) => a.s - b.s);
@@ -36,11 +39,12 @@ export function checkTrack(track, cfg) {
   return problems;
 }
 
-// Pista campione: 600 m, cioè 60 secondi alla velocità di crociera. Tre corsie, tre curve, due rampe, tre strettoie.
+// Pista campione: 1200 m, cioè 60 secondi alla velocità di crociera. Tre corsie, tre curve, due rampe, tre strettoie.
 export const SAMPLE_TRACK = buildTrack({
   id: 'campione-1',
   name: 'Pista campione',
   length: 600,
+  scale: 2,
   items: [
     { s: 40, kind: 'low', lanes: [1] },
     { s: 60, kind: 'wall', lanes: [0] },

@@ -13,12 +13,12 @@ const OPTIONS = [
   { key: 'layout', label: 'Disposizione carte', values: [['basso', 'Basso'], ['arco', 'Arco'], ['misto', 'Misto']] },
   { key: 'mirror', label: 'Speculare (mancini)', values: [[false, 'No'], [true, 'Sì']] },
   { key: 'fire', label: 'Secondo tocco', values: [['down', 'Al contatto'], ['up', 'Al rilascio']] },
-  { key: 'speed', label: 'Velocità del gioco', values: [[1, '×1'], [1.5, '×1,5'], [2, '×2']] },
+  { key: 'tempo', label: 'Ritmo del gioco', values: [[1, '×1'], [1.25, '×1,25'], [1.5, '×1,5']] },
   { key: 'regen', label: 'Mana al secondo', values: [[1, '1'], [1.5, '1,5'], [2, '2']] },
   { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
 ];
 const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
-const opts = { layout: 'basso', mirror: false, fire: 'down', regen: 1.5, bot: 'medio', speed: 2 };
+const opts = { layout: 'basso', mirror: false, fire: 'down', regen: 1.5, bot: 'medio', tempo: 1 };
 try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
 
 let deck = [...DEFAULT_DECK];
@@ -126,7 +126,7 @@ road.addEventListener('pointerdown', (e) => { try { road.setPointerCapture(e.poi
 road.addEventListener('pointermove', (e) => {
   const t = touches.get(e.pointerId);
   if (!t || t.fired) return;
-  const dx = e.clientX - t.x, dy = e.clientY - t.y, th = Math.max(14, app.clientWidth * 0.045);
+  const dx = e.clientX - t.x, dy = e.clientY - t.y, th = Math.max(10, app.clientWidth * 0.03);
   if (Math.max(Math.abs(dx), Math.abs(dy)) < th) return;
   t.fired = true;
   if (Math.abs(dx) > Math.abs(dy)) runAction({ type: 'lane', dir: dx > 0 ? 1 : -1 });
@@ -256,7 +256,7 @@ function onEvents(events, now) {
 }
 
 // ───────── Disegno della strada ─────────
-const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, CAM_BACK = 9, FAR = 130;
+const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, CAM_BACK = 9, FAR = 190;
 const BAND = [[1.0, 2.3], [0.45, 1.0], [0, 0.45]]; // riga 0 Salto, 1 Corsa, 2 Scivolata: altezze in metri
 const ENV_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8' };
 let W = 0, H = 0, view = null;
@@ -268,13 +268,15 @@ function resize() {
   const b = rv.getBoundingClientRect();
   rv.width = Math.max(1, b.width * dpr); rv.height = Math.max(1, b.height * dpr); rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const k0 = (W * 0.82) / (2 * ROAD_HALF), feet = H * 0.69, horizon = H * 0.25;
-  view = { k0, F: k0 * CAM_BACK, feet, horizon, camH: (feet - horizon) / k0, camX: 0 };
+  view = { k0, F: k0 * CAM_BACK, feet, horizon, camH: (feet - horizon) / k0, camX: 0, camY: 0 };
 }
 addEventListener('resize', resize);
+const ease = (x) => { const f = Math.floor(x), t = x - f; return f + t * t * (3 - 2 * t); }; // cambio corsia morbido
 const laneX = (x) => (x - 1) * LANE_W;
+const pose = { slide: 0, squash: 0, wasAir: false };
 function proj(X, Y, d) {
   const k = view.F / Math.max(0.6, d + CAM_BACK);
-  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH - Y) * k, k };
+  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y) * k, k };
 }
 function quad(pts, fill) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
 function shade(hex, f) { const n = parseInt(hex.slice(1), 16); const c = (s) => clamp(Math.round(((n >> s) & 255) * f), 0, 255); return `rgb(${c(16)},${c(8)},${c(0)})`; }
@@ -306,29 +308,36 @@ function maskBoxes(mask, d, len, color, alpha) {
     }
   }
 }
-function drawRunner(r, now) {
-  const X = laneX(r.x), sliding = r.y === 0 && r.slideT > 0, stunned = isStunned(match, r);
-  const g = proj(X, 0, 0), sh = 1 - clamp(r.y / 2.2, 0, 0.6);
-  ctx.fillStyle = '#0009'; ctx.beginPath(); ctx.ellipse(g.x, g.y, g.k * 0.38 * sh, g.k * 0.1 * sh, 0, 0, 7); ctx.fill();
+function drawRunner(r, now, dtReal) {
+  const air = r.y > 0, sliding = !air && r.slideT > 0, stunned = isStunned(match, r);
+  // pose interpolate: la scivolata entra ed esce morbida, l'atterraggio schiaccia un attimo il corpo
+  pose.slide += ((sliding ? 1 : 0) - pose.slide) * Math.min(1, dtReal * 16);
+  if (pose.wasAir && !air) pose.squash = 1;
+  pose.wasAir = air; pose.squash *= Math.exp(-dtReal * 9);
+  const X = laneX(ease(r.x)), g = proj(X, 0, 0), k = g.k, sh = 1 - clamp(r.y / 2.4, 0, 0.6);
+  ctx.fillStyle = '#0009'; ctx.beginPath(); ctx.ellipse(g.x, g.y, k * (0.38 + 0.25 * pose.slide) * sh, k * 0.1 * sh, 0, 0, 7); ctx.fill();
   const color = stunned && Math.floor(now * 14) % 2 ? '#fb7185' : '#5eead4';
-  const k = g.k, bw = (sliding ? 0.95 : 0.5) * k, bh = (sliding ? 0.36 : 0.85) * k, by = proj(X, r.y, 0).y;
-  const lean = (r.lane - r.x) * 0.25;
+  const stretch = air ? 1 + clamp(Math.abs(r.vy) / 40, 0, 0.12) : 1 - 0.18 * pose.squash;
+  const bw = (0.5 + 0.5 * pose.slide) * k / Math.sqrt(stretch), bh = (0.85 - 0.5 * pose.slide) * k * stretch;
+  const legs = (air ? 0.12 : 0.3 * (1 - pose.slide)) * k * (1 - 0.3 * pose.squash);
+  const by = proj(X, r.y, 0).y, lean = (r.lane - r.x) * 0.3;
   ctx.save(); ctx.translate(g.x, by); ctx.rotate(lean);
   if (match.t < r.shieldUntil) { ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -0.65 * k, 0.95 * k, 0, 7); ctx.stroke(); ctx.fillStyle = '#60a5fa22'; ctx.fill(); }
-  if (!sliding && r.y === 0) { // gambe che corrono
-    const ph = Math.sin(r.s * 2.6) * 0.16 * k;
+  if (legs > 0.02 * k) {
+    const ph = air ? 0.1 * k : Math.sin(r.s * 1.3) * 0.16 * k;
     ctx.strokeStyle = shade('#5eead4', 0.6); ctx.lineWidth = 0.13 * k; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(-0.12 * k, -0.3 * k); ctx.lineTo(-0.12 * k + ph, 0); ctx.moveTo(0.12 * k, -0.3 * k); ctx.lineTo(0.12 * k - ph, 0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-0.12 * k, -legs); ctx.lineTo(-0.12 * k + ph, 0); ctx.moveTo(0.12 * k, -legs); ctx.lineTo(0.12 * k - ph, 0); ctx.stroke();
   }
-  const top = sliding ? -bh : -(0.3 * k + bh);
+  const top = -(legs + bh);
   ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(-bw / 2, top, bw, bh, 0.14 * k); ctx.fill();
-  ctx.fillStyle = '#fef3c7'; ctx.beginPath(); ctx.arc(sliding ? bw * 0.42 : 0, top - (sliding ? -0.1 : 0.14) * k, 0.17 * k, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fef3c7'; ctx.beginPath(); ctx.arc(bw * 0.42 * pose.slide, top - 0.14 * k * (1 - pose.slide) + 0.1 * k * pose.slide, 0.17 * k, 0, 7); ctx.fill();
   ctx.restore();
 }
 
 function render(now, dtReal) {
   const me = match.runners[0], s = me.s, track = match.track;
-  view.camX += (laneX(me.x) * 0.55 - view.camX) * Math.min(1, dtReal * 10);
+  view.camX += (laneX(ease(me.x)) * 0.55 - view.camX) * Math.min(1, dtReal * 10);
+  view.camY += (me.y * 0.3 - view.camY) * Math.min(1, dtReal * 12); // la visuale segue un po' il salto
   fx.rot *= Math.exp(-dtReal * 6);
   ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(fx.rot); ctx.translate(-W / 2, -view.feet);
@@ -348,20 +357,20 @@ function render(now, dtReal) {
       const z0 = Math.max(near, turn.s - match.cfg.turn.zone - s);
       if (z0 < far) {
         quad([proj(-ROAD_HALF, 0, z0), proj(ROAD_HALF, 0, z0), proj(ROAD_HALF, 0, far), proj(-ROAD_HALF, 0, far)], '#fde04733');
-        for (let m = Math.ceil((s + z0) / 3) * 3; m < s + far; m += 3) {
+        for (let m = Math.ceil((s + z0) / 6) * 6; m < s + far; m += 6) {
           const d = m - s, a = proj(-turn.dir * 0.9, 0, d), b = proj(turn.dir * 0.9, 0, d + 0.9), c = proj(-turn.dir * 0.9, 0, d + 1.8);
           ctx.strokeStyle = '#fde047'; ctx.lineWidth = Math.max(1.5, a.k * 0.12); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.stroke();
         }
       }
     }
     for (const e of [-ROAD_HALF, ROAD_HALF]) { const a = proj(e, 0, near), b = proj(e, 0, far); ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
-    for (let m = Math.ceil((s + near) / 4) * 4; m < s + far; m += 4) for (const e of [-LANE_W / 2, LANE_W / 2]) {
-      const a = proj(e, 0, m - s), b = proj(e, 0, Math.min(far, m - s + 1.6));
+    for (let m = Math.ceil((s + near) / 8) * 8; m < s + far; m += 8) for (const e of [-LANE_W / 2, LANE_W / 2]) {
+      const a = proj(e, 0, m - s), b = proj(e, 0, Math.min(far, m - s + 3));
       ctx.strokeStyle = '#ffffff55'; ctx.lineWidth = Math.max(1, a.k * 0.05); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
   }
 
-  const items = [{ d: 0, draw: () => drawRunner(me, now) }];
+  const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
   const visible = (d, len = 0) => d + len > 0.3 && d < far; // ciò che è alle spalle non si disegna
   for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => maskBoxes(o.mask, d, o.len, ENV_COLOR[o.kind], 1) }); }
   for (const tr of match.traps) {
@@ -405,12 +414,12 @@ function render(now, dtReal) {
 function renderRival() {
   const w = rv.clientWidth, h = rv.clientHeight, r = match.runners[1], track = match.track;
   rctx.clearRect(0, 0, w, h);
-  const top = w * 0.12, gridH = w * 0.42, stripH = h - top - gridH - 6, AHEAD = 36, BEHIND = 4;
+  const top = w * 0.12, gridH = w * 0.42, stripH = h - top - gridH - 6, AHEAD = 75, BEHIND = 8;
   const lw = (w - 12) / 3, x0 = 6, yOf = (d) => top + stripH * (1 - (d + BEHIND) / (AHEAD + BEHIND));
   rctx.fillStyle = '#1e293b'; rctx.fillRect(x0, top, lw * 3, stripH);
   rctx.strokeStyle = '#ffffff22'; rctx.lineWidth = 1;
   for (let i = 1; i < 3; i++) { rctx.beginPath(); rctx.moveTo(x0 + lw * i, top); rctx.lineTo(x0 + lw * i, top + stripH); rctx.stroke(); }
-  const hGrid = (stripH / (AHEAD + BEHIND)) * 5;
+  const hGrid = (stripH / (AHEAD + BEHIND)) * 9;
   const mini = (mask, d, color, alpha) => {
     if (d < -BEHIND || d > AHEAD) return;
     const y = yOf(d) - hGrid;
@@ -440,7 +449,7 @@ function frame(ms) {
   if (!view || W !== app.clientWidth || H !== app.clientHeight) resize();
   if (match) {
     if (phase === 'race') {
-      acc += dtReal * opts.speed;
+      acc += dtReal * opts.tempo;
       while (acc >= match.cfg.dt && !match.over) {
         for (const a of botActions(match, 1, bot)) act(match, 1, a);
         step(match);
