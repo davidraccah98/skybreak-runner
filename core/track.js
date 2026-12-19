@@ -19,7 +19,7 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
     if (it.kind === 'turn') turns.push({ s: it.s, dir: it.dir });
     else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
-      obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? 1.5, kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
+      obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? (it.kind === 'wall' ? 6 : 1.5), kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
     }
   }
   obstacles.sort((a, b) => a.s - b.s);

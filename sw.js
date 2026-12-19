@@ -1,4 +1,4 @@
-const CACHE = 'runner-202612191905';
+const CACHE = 'runner-202612191909';
 const FILES = ["./","index.html","style.css","main.js","manifest.webmanifest","icon-192.png","icon-512.png","icon.svg","core/bot.js","core/cards.js","core/config.js","core/index.js","core/selection.js","core/sim.js","core/track.js"];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));

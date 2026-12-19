@@ -282,8 +282,8 @@ function quad(pts, fill) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineT
 function shade(hex, f) { const n = parseInt(hex.slice(1), 16); const c = (s) => clamp(Math.round(((n >> s) & 255) * f), 0, 255); return `rgb(${c(16)},${c(8)},${c(0)})`; }
 
 function box(X, w, y0, y1, d, len, color, alpha = 1) {
-  if (d + len < -CAM_BACK + 1) return;
-  const dn = Math.max(d, -CAM_BACK + 0.8), df = d + len;
+  if (d + len < 0.3) return;
+  const dn = Math.max(d, 0.2), df = d + len;
   ctx.globalAlpha = alpha;
   if (y0 > 0.05) { // sospeso: ombra a terra e due montanti
     quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 0, df), proj(X - w / 2, 0, df)], '#0008');
@@ -306,6 +306,44 @@ function maskBoxes(mask, d, len, color, alpha) {
       box(laneX(lane), LANE_W * 0.92, BAND[end][0], BAND[row][1], d, len, color, alpha);
       row = end + 1;
     }
+  }
+}
+// Ostacoli ambientali: i tre tipi classici di un endless runner, leggibili dalla sagoma.
+function stripes(x, y, w, h, c1, c2) {
+  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.fillStyle = c1; ctx.fillRect(x, y, w, h); ctx.fillStyle = c2;
+  const st = Math.max(3, h * 0.8);
+  for (let i = -h; i < w + h; i += st * 2) { ctx.beginPath(); ctx.moveTo(x + i, y + h); ctx.lineTo(x + i + st, y + h); ctx.lineTo(x + i + st + h, y); ctx.lineTo(x + i + h, y); ctx.fill(); }
+  ctx.restore();
+}
+function post(X, y1, d, color) {
+  const a = proj(X, 0, d), b = proj(X, y1, d);
+  ctx.strokeStyle = color; ctx.lineWidth = Math.max(1.5, a.k * 0.1); ctx.lineCap = 'butt';
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+}
+function drawEnv(o, d) {
+  if (d + o.len < 0.3) return;
+  const X = laneX(o.lane), w = LANE_W * 0.92, dn = Math.max(d, 0.2);
+  if (o.kind === 'wall') { // blocco lungo: si schiva cambiando corsia
+    box(X, w, 0, 2.7, d, o.len, '#475569');
+    const a = proj(X - w / 2, 2.7, dn), b = proj(X + w / 2, 0, dn), fw = b.x - a.x, fh = b.y - a.y;
+    ctx.fillStyle = '#334155'; ctx.fillRect(a.x + fw * 0.12, a.y + fh * 0.1, fw * 0.76, fh * 0.52);
+    ctx.fillStyle = '#7dd3fc55'; ctx.fillRect(a.x + fw * 0.18, a.y + fh * 0.15, fw * 0.64, fh * 0.2);
+    stripes(a.x, a.y + fh * 0.8, fw, fh * 0.2, '#fde047', '#1f2937');
+    return;
+  }
+  quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 0, dn + 0.8), proj(X - w / 2, 0, dn + 0.8)], '#0007');
+  if (o.kind === 'low') { // barriera bassa: si salta
+    post(X - w / 2 + 0.06, 0.95, dn, '#cbd5e1'); post(X + w / 2 - 0.06, 0.95, dn, '#cbd5e1');
+    const a = proj(X - w / 2, 0.95, dn), b = proj(X + w / 2, 0.5, dn);
+    stripes(a.x, a.y, b.x - a.x, b.y - a.y, '#f8fafc', '#ef4444');
+    ctx.strokeStyle = '#7f1d1d'; ctx.lineWidth = Math.max(1, a.k * 0.03); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+  } else { // portale: si passa sotto in scivolata
+    post(X - w / 2 + 0.06, 2.5, dn, '#0e7490'); post(X + w / 2 - 0.06, 2.5, dn, '#0e7490');
+    const a = proj(X - w / 2, 2.5, dn), b = proj(X + w / 2, 0.75, dn), fw = b.x - a.x, fh = b.y - a.y;
+    ctx.fillStyle = '#0891b2'; ctx.fillRect(a.x, a.y, fw, fh);
+    stripes(a.x, a.y + fh * 0.8, fw, fh * 0.2, '#fde047', '#1f2937');
+    ctx.fillStyle = '#ecfeff'; ctx.beginPath(); ctx.moveTo(a.x + fw * 0.3, a.y + fh * 0.2); ctx.lineTo(a.x + fw * 0.7, a.y + fh * 0.2); ctx.lineTo(a.x + fw * 0.5, a.y + fh * 0.62); ctx.fill();
   }
 }
 function drawRunner(r, now, dtReal) {
@@ -372,7 +410,7 @@ function render(now, dtReal) {
 
   const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
   const visible = (d, len = 0) => d + len > 0.3 && d < far; // ciò che è alle spalle non si disegna
-  for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => maskBoxes(o.mask, d, o.len, ENV_COLOR[o.kind], 1) }); }
+  for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => drawEnv(o, d) }); }
   for (const tr of match.traps) {
     if (tr.target !== 0) continue;
     const d = tr.s - s; if (!visible(d, tr.len)) continue;
