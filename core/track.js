@@ -1,0 +1,77 @@
+// Percorsi. Ogni mappa è fissa: stessi ostacoli alle stesse distanze per entrambi i corridori.
+
+const ROW_JUMP = 7, ROW_RUN = 7 << 3, ROW_SLIDE = 7 << 6;
+const col = (lane) => (1 << lane) | (1 << (3 + lane)) | (1 << (6 + lane));
+
+// Maschere degli ostacoli ambientali per una corsia.
+export const KIND_MASK = {
+  low: (lane) => col(lane) & (ROW_RUN | ROW_SLIDE), // barriera bassa: si salta
+  high: (lane) => col(lane) & (ROW_JUMP | ROW_RUN), // barriera sospesa: si passa in scivolata
+  wall: (lane) => col(lane), // muro: si cambia corsia
+};
+
+export function buildTrack({ id, name, length, items }) {
+  const obstacles = [], ramps = [], turns = [];
+  for (const it of items) {
+    if (it.kind === 'turn') turns.push({ s: it.s, dir: it.dir });
+    else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 4, lane: it.lane });
+    else for (const lane of it.lanes) {
+      obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? 1, kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
+    }
+  }
+  obstacles.sort((a, b) => a.s - b.s);
+  turns.sort((a, b) => a.s - b.s);
+  return { id, name, length, obstacles, ramps, turns };
+}
+
+// Nessun ostacolo ambientale nella zona riservata alla svolta (proposta di prova, sezione 02).
+export function checkTrack(track, cfg) {
+  const problems = [];
+  for (const t of track.turns) {
+    for (const o of track.obstacles) {
+      if (o.s + o.len > t.s - cfg.turn.zone && o.s < t.s + 2) problems.push(`ostacolo ${o.id} nella zona della curva al metro ${t.s}`);
+    }
+  }
+  for (const o of track.obstacles) if (o.s < 30 || o.s + o.len > track.length - 5) problems.push(`ostacolo ${o.id} troppo vicino a partenza o arrivo`);
+  return problems;
+}
+
+// Pista campione: 600 m, cioè 60 secondi alla velocità di crociera. Tre corsie, tre curve, due rampe, tre strettoie.
+export const SAMPLE_TRACK = buildTrack({
+  id: 'campione-1',
+  name: 'Pista campione',
+  length: 600,
+  items: [
+    { s: 40, kind: 'low', lanes: [1] },
+    { s: 60, kind: 'wall', lanes: [0] },
+    { s: 80, kind: 'high', lanes: [1] },
+    { s: 100, kind: 'low', lanes: [0, 1, 2] },
+    { s: 125, kind: 'wall', lanes: [0, 2] }, // strettoia: resta solo il centro...
+    { s: 125, kind: 'high', lanes: [1] }, // ...e solo in scivolata
+    { s: 165, kind: 'turn', dir: 1 },
+    { s: 185, kind: 'ramp', lane: 1 },
+    { s: 190, kind: 'low', lanes: [1] }, // la rampa la scavalca
+    { s: 215, kind: 'wall', lanes: [1, 2] },
+    { s: 240, kind: 'high', lanes: [0, 1, 2] },
+    { s: 262, kind: 'low', lanes: [0] },
+    { s: 262, kind: 'wall', lanes: [1] },
+    { s: 285, kind: 'low', lanes: [0, 1, 2] },
+    { s: 300, kind: 'high', lanes: [0, 1] },
+    { s: 300, kind: 'wall', lanes: [2] },
+    { s: 335, kind: 'turn', dir: -1 },
+    { s: 355, kind: 'wall', lanes: [0, 2] }, // strettoia lunga
+    { s: 363, kind: 'low', lanes: [1] },
+    { s: 390, kind: 'ramp', lane: 0 },
+    { s: 395, kind: 'low', lanes: [0] },
+    { s: 410, kind: 'wall', lanes: [1] },
+    { s: 430, kind: 'high', lanes: [0, 1, 2] },
+    { s: 450, kind: 'low', lanes: [0, 1, 2] },
+    { s: 470, kind: 'wall', lanes: [0, 1] },
+    { s: 490, kind: 'wall', lanes: [1, 2] },
+    { s: 520, kind: 'turn', dir: 1 },
+    { s: 540, kind: 'wall', lanes: [0, 2] },
+    { s: 540, kind: 'high', lanes: [1] },
+    { s: 560, kind: 'low', lanes: [0, 1, 2] },
+    { s: 580, kind: 'wall', lanes: [1] },
+  ],
+});

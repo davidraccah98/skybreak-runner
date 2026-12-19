@@ -1,0 +1,462 @@
+// Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
+import {
+  CARDS, CARD_IDS, DEFAULT_DECK, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, cellOf, inTurnZone, isStunned,
+  createBot, botActions, createSelection, tap, expire, isSelected,
+} from './core/index.js';
+
+const $ = (id) => document.getElementById(id);
+const app = $('app'), road = $('road'), ctx = road.getContext('2d'), rv = $('rival'), rctx = rv.getContext('2d');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ───────── Opzioni di prova ─────────
+const OPTIONS = [
+  { key: 'layout', label: 'Disposizione carte', values: [['basso', 'Basso'], ['arco', 'Arco'], ['misto', 'Misto']] },
+  { key: 'mirror', label: 'Speculare (mancini)', values: [[false, 'No'], [true, 'Sì']] },
+  { key: 'fire', label: 'Secondo tocco', values: [['down', 'Al contatto'], ['up', 'Al rilascio']] },
+  { key: 'speed', label: 'Velocità del gioco', values: [[1, '×1'], [1.5, '×1,5'], [2, '×2']] },
+  { key: 'regen', label: 'Mana al secondo', values: [[1, '1'], [1.5, '1,5'], [2, '2']] },
+  { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
+];
+const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
+const opts = { layout: 'basso', mirror: false, fire: 'down', regen: 1.5, bot: 'medio', speed: 2 };
+try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
+
+let deck = [...DEFAULT_DECK];
+try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
+let rivalDeck = [];
+let match = null, bot = null, sel = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
+const fx = { rot: 0, flash: 0, flashColor: '#f43f5e', toastT: 0 };
+
+// ───────── Schermata del mazzo ─────────
+function randomDeck() {
+  const pool = CARD_IDS.filter((c) => c !== 'mina'), d = [];
+  for (let i = 0; i < 6; i++) d.push(pool[Math.floor(Math.random() * pool.length)]);
+  if (Math.random() < 0.5) d[0] = 'mina';
+  return d.sort();
+}
+function drawDeckScreen() {
+  const n = (id) => deck.filter((c) => c === id).length;
+  $('deck-count').textContent = `${deck.length}/6`;
+  $('deck-list').innerHTML = CARD_IDS.map((id) => {
+    const c = CARDS[id];
+    return `<div class="row"><span class="c">${c.cost}</span><span class="t">${c.name}<small>${c.text}</small></span>
+      <button data-card="${id}" data-d="-1">−</button><span class="n">${n(id)}</span><button data-card="${id}" data-d="1">+</button></div>`;
+  }).join('');
+  const counts = {};
+  for (const c of rivalDeck) counts[c] = (counts[c] ?? 0) + 1;
+  $('rival-deck').innerHTML = Object.entries(counts).map(([id, k]) => `<span>${CARDS[id].name}${k > 1 ? ` ×${k}` : ''}</span>`).join('');
+  $('options').innerHTML = OPTIONS.map((o) => `<div class="opt"><span>${o.label}</span><span class="seg">${o.values.map(([v, l], i) =>
+    `<button data-opt="${o.key}" data-i="${i}" class="${opts[o.key] === v ? 'on' : ''}">${l}</button>`).join('')}</span></div>`).join('');
+  $('go').disabled = deck.length !== 6;
+}
+$('screen-deck').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.card) {
+    if (b.dataset.d === '1' && deck.length < 6) deck.push(b.dataset.card);
+    if (b.dataset.d === '-1' && deck.includes(b.dataset.card)) deck.splice(deck.indexOf(b.dataset.card), 1);
+    localStorage.setItem('runner-deck', JSON.stringify(deck));
+  } else if (b.dataset.opt) {
+    const o = OPTIONS.find((x) => x.key === b.dataset.opt);
+    opts[o.key] = o.values[+b.dataset.i][0];
+    localStorage.setItem('runner-opts', JSON.stringify(opts));
+  } else return;
+  drawDeckScreen();
+});
+$('go').addEventListener('click', () => start());
+$('again').addEventListener('click', () => start());
+$('back').addEventListener('click', () => { rivalDeck = randomDeck(); show('deck'); drawDeckScreen(); });
+
+function show(p) {
+  phase = p;
+  $('screen-deck').hidden = p !== 'deck';
+  $('screen-end').hidden = p !== 'end';
+  $('hud').hidden = p === 'deck';
+  $('count').hidden = p !== 'count';
+}
+
+// ───────── Avvio e fine gara ─────────
+function start() {
+  const seed = Math.floor(Math.random() * 1e6) + 1;
+  match = createMatch({ track: SAMPLE_TRACK, decks: [deck, rivalDeck], seed, config: { manaRegen: opts.regen } });
+  bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
+  sel = createSelection(match.cfg.selectWindow);
+  ui = { swipes: 0, selects: 0, plays: 0, cancelled: 0, refused: 0, playMs: [], rivalNote: '', rivalNoteT: 0 };
+  acc = 0; fx.rot = 0; fx.flash = 0;
+  app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
+  $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
+  handShown = [null, null, null];
+  show('count');
+  let n = 3;
+  $('count').textContent = n;
+  const tick = () => {
+    n--;
+    if (n > 0) { $('count').textContent = n; setTimeout(tick, 650); }
+    else { show('race'); toast('Via!', '#5eead4'); }
+  };
+  setTimeout(tick, 650);
+}
+
+function finish() {
+  const [me, rival] = match.runners, w = match.winner;
+  const f = (r) => (r.dead ? 'eliminato' : r.finished !== null ? `${r.finished.toFixed(2)} s` : `${Math.floor(r.s)} m`);
+  $('end-title').innerHTML = w === 0 ? 'Hai <span>vinto</span>' : w === 1 ? 'Hai perso' : 'Parità';
+  $('end-sub').textContent = me.dead ? 'Eliminato da una carta letale.' : rival.dead ? 'Rivale eliminato da una carta letale.' : 'Primo al traguardo.';
+  const avg = ui.playMs.length ? Math.round((ui.playMs.reduce((a, b) => a + b, 0) / ui.playMs.length) * 1000) : null;
+  const rows = [
+    ['Tu', f(me)], ['Rivale', f(rival)],
+    ['Urti (tu · rivale)', `${me.stats.hits} · ${rival.stats.hits}`],
+    ['Curve mancate', me.stats.turnsMissed],
+    ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
+    ['Mana speso', me.stats.manaSpent],
+    ['Selezioni annullate', ui.cancelled],
+    ['Carte rifiutate', ui.refused],
+    ['Dal primo al secondo tocco', avg === null ? '—' : `${avg} ms`],
+    ['Swipe di corsa', ui.swipes],
+    ['Seme · versione', `${match.seed} · ${match.cfg.version}`],
+  ];
+  $('end-stats').innerHTML = rows.map(([k, v]) => `<div class="row"><span class="t">${k}</span><b>${v}</b></div>`).join('');
+  show('end');
+}
+
+// ───────── Comandi di corsa: la zona in cui nasce il contatto decide la funzione ─────────
+const touches = new Map();
+function runAction(a) { if (phase !== 'race') return; ui.swipes++; act(match, 0, a); }
+road.addEventListener('pointerdown', (e) => { try { road.setPointerCapture(e.pointerId); } catch {} touches.set(e.pointerId, { x: e.clientX, y: e.clientY, fired: false }); });
+road.addEventListener('pointermove', (e) => {
+  const t = touches.get(e.pointerId);
+  if (!t || t.fired) return;
+  const dx = e.clientX - t.x, dy = e.clientY - t.y, th = Math.max(14, app.clientWidth * 0.045);
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < th) return;
+  t.fired = true;
+  if (Math.abs(dx) > Math.abs(dy)) runAction({ type: 'lane', dir: dx > 0 ? 1 : -1 });
+  else runAction({ type: dy < 0 ? 'jump' : 'slide' });
+});
+for (const ev of ['pointerup', 'pointercancel']) road.addEventListener(ev, (e) => touches.delete(e.pointerId));
+
+// ───────── Carte: primo tocco seleziona, secondo tocco sceglie la casella ─────────
+const pendingUp = new Map();
+const kb = { slot: null, col: 1, row: 1 }; // cursore della tastiera sulla carta selezionata
+const nowS = () => performance.now() / 1000;
+function cellFromEvent(el, e) {
+  const r = el.getBoundingClientRect();
+  return { col: clamp(Math.floor(((e.clientX - r.left) / r.width) * 3), 0, 2), row: clamp(Math.floor(((e.clientY - r.top) / r.height) * 3), 0, 2) };
+}
+function cardTap(slot, cell) {
+  if (phase !== 'race') return;
+  const copy = match.runners[0].hand[slot], card = CARDS[copy.card];
+  const res = tap(sel, slot, copy.uid, card.shape, cell, nowS());
+  if (res.type === 'select') { ui.selects++; return; }
+  const out = act(match, 0, { type: 'card', slot, place: res.place });
+  if (out.ok) { ui.plays++; ui.playMs.push(res.elapsed); }
+  else { ui.refused++; toast(out.reason, '#fbbf24'); }
+}
+$('hand').addEventListener('pointerdown', (e) => {
+  const el = e.target.closest('.card');
+  if (!el || phase !== 'race') return;
+  e.preventDefault();
+  const slot = +el.dataset.slot, copy = match.runners[0].hand[slot];
+  if (opts.fire === 'up' && isSelected(sel, slot, copy.uid, nowS())) { try { el.setPointerCapture(e.pointerId); } catch {} pendingUp.set(e.pointerId, { slot, el }); return; }
+  cardTap(slot, cellFromEvent(el, e));
+});
+$('hand').addEventListener('pointerup', (e) => {
+  const p = pendingUp.get(e.pointerId);
+  if (!p) return;
+  pendingUp.delete(e.pointerId);
+  cardTap(p.slot, cellFromEvent(p.el, e));
+});
+$('hand').addEventListener('pointercancel', (e) => pendingUp.delete(e.pointerId));
+
+addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if (k === 'arrowleft') runAction({ type: 'lane', dir: -1 });
+  else if (k === 'arrowright') runAction({ type: 'lane', dir: 1 });
+  else if (k === 'arrowup') runAction({ type: 'jump' });
+  else if (k === 'arrowdown') runAction({ type: 'slide' });
+  else if ('123'.includes(k) && k.length === 1) {
+    // primo tasto: seleziona con il cursore al centro; lo stesso tasto di nuovo (o Spazio/Invio): gioca dove sta il cursore
+    const slot = +k - 1;
+    if (phase !== 'race') return;
+    if (kb.slot === slot && isSelected(sel, slot, match.runners[0].hand[slot].uid, nowS())) { cardTap(slot, kb); kb.slot = null; }
+    else { if (!isSelected(sel, slot, match.runners[0].hand[slot].uid, nowS())) cardTap(slot, { col: 1, row: 1 }); kb.slot = slot; kb.col = 1; kb.row = 1; }
+  } else if ('wasd'.includes(k) && k.length === 1) {
+    if (phase !== 'race' || kb.slot === null || !sel.slots[kb.slot]) return;
+    if (k === 'a') kb.col = Math.max(0, kb.col - 1); if (k === 'd') kb.col = Math.min(2, kb.col + 1);
+    if (k === 'w') kb.row = Math.max(0, kb.row - 1); if (k === 's') kb.row = Math.min(2, kb.row + 1);
+    sel.slots[kb.slot].at = nowS(); // muovere il cursore tiene viva la selezione
+  } else if (k === ' ' || k === 'enter') {
+    if (phase !== 'race' || kb.slot === null || !sel.slots[kb.slot]) return;
+    cardTap(kb.slot, kb); kb.slot = null;
+  }
+  else return;
+  e.preventDefault();
+});
+addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ───────── Mano e HUD ─────────
+let handShown = [null, null, null];
+const GRID = {
+  cell: ['↑', '↑', '↑', '●', '●', '●', '↓', '↓', '↓'],
+  column: ['SX', 'C', 'DX'], row: ['SALTO', 'CORSA', 'SCIVOLA'], none: ['TOCCA'],
+};
+const GLYPH = { scatto: '⚡', zavorra: '⚓', scudo: '🛡' };
+function cardHTML(card) {
+  const on = (i) => (card.shape === 'cell' ? i === 4 : card.shape === 'column' ? i % 3 === 1 : card.shape === 'row' ? Math.floor(i / 3) === 1 : false);
+  const body = card.shape === 'none' ? `<span class="glyph">${GLYPH[card.id] ?? '★'}</span>`
+    : `<span class="icon">${[...Array(9)].map((_, i) => `<i class="${on(i) ? 'on' : ''}"></i>`).join('')}</span>`;
+  return `<span class="cost">${card.cost}</span>${body}<span class="name">${card.name}</span>
+    <span class="grid ${card.shape}">${GRID[card.shape].map((t) => `<span>${t}</span>`).join('')}</span><span class="timer"></span>`;
+}
+function updateHud(now) {
+  const [me, rival] = match.runners, L = match.track.length;
+  ui.cancelled += expire(sel, me.hand.map((c) => c.uid), now).length;
+  document.querySelectorAll('#hand .card').forEach((el, slot) => {
+    const copy = me.hand[slot], card = CARDS[copy.card];
+    if (handShown[slot] !== copy.uid) {
+      el.className = `card ${card.family}${card.lethal ? ' lethal' : ''}${handShown[slot] ? ' flash' : ''}`;
+      el.innerHTML = cardHTML(card); handShown[slot] = copy.uid;
+    }
+    const on = isSelected(sel, slot, copy.uid, now);
+    el.classList.toggle('selected', on);
+    el.classList.toggle('poor', me.mana + 1e-9 < card.cost);
+    if (!on && kb.slot === slot) kb.slot = null;
+    const cur = on && kb.slot === slot ? (card.shape === 'cell' ? kb.row * 3 + kb.col : card.shape === 'column' ? kb.col : card.shape === 'row' ? kb.row : 0) : -1;
+    el.querySelectorAll('.grid span').forEach((sp, i) => sp.classList.toggle('cur', i === cur));
+    if (on) el.querySelector('.timer').style.transform = `scaleX(${1 - (now - sel.slots[slot].at) / sel.window})`;
+  });
+  $('mana-fill').style.transform = `scaleX(${me.mana / match.cfg.manaMax})`;
+  $('mana-num').textContent = Math.floor(me.mana + 1e-9);
+  $('p-me').style.width = `${(me.s / L) * 100}%`;
+  $('p-rival').style.width = `${(rival.s / L) * 100}%`;
+  const gap = me.s - rival.s, fxs = [];
+  if (match.t < me.shieldUntil) fxs.push('🛡 Scudo');
+  for (const m of me.mods) fxs.push(m.mult > 1 ? '⚡ Scatto' : '⚓ Zavorra');
+  $('status').innerHTML = `${match.t.toFixed(1)} s<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>
+    <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${now < ui.rivalNoteT ? ui.rivalNote : ''}</small>`;
+  const hint = $('turn-hint');
+  if (inTurnZone(match, me)) {
+    const d = match.track.turns[me.turnIdx].dir;
+    hint.hidden = false; hint.textContent = (d > 0 ? '»' : '«').repeat(match.cfg.turn.swipes - me.turnSwipes);
+  } else hint.hidden = true;
+  $('toast').classList.toggle('show', now < fx.toastT);
+}
+function toast(text, color = '#fff', ms = 700) { const t = $('toast'); t.textContent = text; t.style.color = color; fx.toastT = nowS() + ms / 1000; }
+function flash(color) { fx.flash = 1; fx.flashColor = color; }
+
+function onEvents(events, now) {
+  for (const e of events) {
+    if (e.type === 'hit' && e.p === 0) { toast(e.what === 'curva' ? 'Curva mancata!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
+    else if (e.type === 'hit' && e.p === 1 && CARDS[e.what]) toast('Colpito!', '#e879f9');
+    else if (e.type === 'shield' && e.p === 0) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
+    else if (e.type === 'turned' && e.p === 0) fx.rot = -e.dir * 0.55;
+    else if (e.type === 'card' && e.p === 1) { ui.rivalNote = `Rivale: ${CARDS[e.card].name}`; ui.rivalNoteT = now + 1.6; if (CARDS[e.card].family === 'trap') navigator.vibrate?.(20); }
+    else if (e.type === 'dead') { toast(e.p === 0 ? 'Eliminato!' : 'Rivale eliminato!', e.p === 0 ? '#f43f5e' : '#5eead4', 1500); flash('#f43f5e'); }
+    else if (e.type === 'over') endTimer = now + 1.3;
+  }
+}
+
+// ───────── Disegno della strada ─────────
+const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, CAM_BACK = 9, FAR = 130;
+const BAND = [[1.0, 2.3], [0.45, 1.0], [0, 0.45]]; // riga 0 Salto, 1 Corsa, 2 Scivolata: altezze in metri
+const ENV_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8' };
+let W = 0, H = 0, view = null;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = app.clientWidth; H = app.clientHeight;
+  road.width = W * dpr; road.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  app.style.setProperty('--u', `${W / 100}px`);
+  const b = rv.getBoundingClientRect();
+  rv.width = Math.max(1, b.width * dpr); rv.height = Math.max(1, b.height * dpr); rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const k0 = (W * 0.82) / (2 * ROAD_HALF), feet = H * 0.69, horizon = H * 0.25;
+  view = { k0, F: k0 * CAM_BACK, feet, horizon, camH: (feet - horizon) / k0, camX: 0 };
+}
+addEventListener('resize', resize);
+const laneX = (x) => (x - 1) * LANE_W;
+function proj(X, Y, d) {
+  const k = view.F / Math.max(0.6, d + CAM_BACK);
+  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH - Y) * k, k };
+}
+function quad(pts, fill) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
+function shade(hex, f) { const n = parseInt(hex.slice(1), 16); const c = (s) => clamp(Math.round(((n >> s) & 255) * f), 0, 255); return `rgb(${c(16)},${c(8)},${c(0)})`; }
+
+function box(X, w, y0, y1, d, len, color, alpha = 1) {
+  if (d + len < -CAM_BACK + 1) return;
+  const dn = Math.max(d, -CAM_BACK + 0.8), df = d + len;
+  ctx.globalAlpha = alpha;
+  if (y0 > 0.05) { // sospeso: ombra a terra e due montanti
+    quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 0, df), proj(X - w / 2, 0, df)], '#0008');
+    for (const sx of [-1, 1]) { const a = proj(X + (sx * w) / 2, 0, dn), b = proj(X + (sx * w) / 2, y0, dn); ctx.strokeStyle = shade(color, 0.6); ctx.lineWidth = Math.max(1, a.k * 0.05); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+  }
+  if (view.camH > y1) quad([proj(X - w / 2, y1, dn), proj(X + w / 2, y1, dn), proj(X + w / 2, y1, df), proj(X - w / 2, y1, df)], shade(color, 1.25));
+  else quad([proj(X - w / 2, y0, dn), proj(X + w / 2, y0, dn), proj(X + w / 2, y0, df), proj(X - w / 2, y0, df)], shade(color, 0.5));
+  const a = proj(X - w / 2, y1, dn), b = proj(X + w / 2, y0, dn);
+  ctx.fillStyle = color; ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
+  ctx.strokeStyle = shade(color, 0.55); ctx.lineWidth = Math.max(1, a.k * 0.03); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+  ctx.globalAlpha = 1;
+}
+function maskBoxes(mask, d, len, color, alpha) {
+  for (let lane = 0; lane < 3; lane++) {
+    let row = 0;
+    while (row < 3) {
+      if (!(mask & (1 << (row * 3 + lane)))) { row++; continue; }
+      let end = row;
+      while (end + 1 < 3 && mask & (1 << ((end + 1) * 3 + lane))) end++;
+      box(laneX(lane), LANE_W * 0.92, BAND[end][0], BAND[row][1], d, len, color, alpha);
+      row = end + 1;
+    }
+  }
+}
+function drawRunner(r, now) {
+  const X = laneX(r.x), sliding = r.y === 0 && r.slideT > 0, stunned = isStunned(match, r);
+  const g = proj(X, 0, 0), sh = 1 - clamp(r.y / 2.2, 0, 0.6);
+  ctx.fillStyle = '#0009'; ctx.beginPath(); ctx.ellipse(g.x, g.y, g.k * 0.38 * sh, g.k * 0.1 * sh, 0, 0, 7); ctx.fill();
+  const color = stunned && Math.floor(now * 14) % 2 ? '#fb7185' : '#5eead4';
+  const k = g.k, bw = (sliding ? 0.95 : 0.5) * k, bh = (sliding ? 0.36 : 0.85) * k, by = proj(X, r.y, 0).y;
+  const lean = (r.lane - r.x) * 0.25;
+  ctx.save(); ctx.translate(g.x, by); ctx.rotate(lean);
+  if (match.t < r.shieldUntil) { ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -0.65 * k, 0.95 * k, 0, 7); ctx.stroke(); ctx.fillStyle = '#60a5fa22'; ctx.fill(); }
+  if (!sliding && r.y === 0) { // gambe che corrono
+    const ph = Math.sin(r.s * 2.6) * 0.16 * k;
+    ctx.strokeStyle = shade('#5eead4', 0.6); ctx.lineWidth = 0.13 * k; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-0.12 * k, -0.3 * k); ctx.lineTo(-0.12 * k + ph, 0); ctx.moveTo(0.12 * k, -0.3 * k); ctx.lineTo(0.12 * k - ph, 0); ctx.stroke();
+  }
+  const top = sliding ? -bh : -(0.3 * k + bh);
+  ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(-bw / 2, top, bw, bh, 0.14 * k); ctx.fill();
+  ctx.fillStyle = '#fef3c7'; ctx.beginPath(); ctx.arc(sliding ? bw * 0.42 : 0, top - (sliding ? -0.1 : 0.14) * k, 0.17 * k, 0, 7); ctx.fill();
+  ctx.restore();
+}
+
+function render(now, dtReal) {
+  const me = match.runners[0], s = me.s, track = match.track;
+  view.camX += (laneX(me.x) * 0.55 - view.camX) * Math.min(1, dtReal * 10);
+  fx.rot *= Math.exp(-dtReal * 6);
+  ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(fx.rot); ctx.translate(-W / 2, -view.feet);
+
+  const sky = ctx.createLinearGradient(0, -H * 0.2, 0, view.horizon);
+  sky.addColorStop(0, '#0b1026'); sky.addColorStop(0.6, '#3730a3'); sky.addColorStop(1, '#f472b6');
+  ctx.fillStyle = sky; ctx.fillRect(-W, -H, W * 3, H + view.horizon);
+  ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(W * 0.7, view.horizon - H * 0.03, W * 0.09, 0, 7); ctx.fill();
+  ctx.fillStyle = '#0a0f1f'; ctx.fillRect(-W, view.horizon, W * 3, H * 2);
+
+  const turn = track.turns[me.turnIdx], near = -CAM_BACK + 0.8;
+  const cut = turn && !me.turned ? turn.s - s : Infinity; // oltre la curva non si vede finché non si svolta
+  const far = Math.min(FAR, cut, track.length - s + 12);
+  if (far > near) {
+    quad([proj(-ROAD_HALF, 0, near), proj(ROAD_HALF, 0, near), proj(ROAD_HALF, 0, far), proj(-ROAD_HALF, 0, far)], '#1e293b');
+    if (turn && !me.turned) { // zona riservata alla svolta
+      const z0 = Math.max(near, turn.s - match.cfg.turn.zone - s);
+      if (z0 < far) {
+        quad([proj(-ROAD_HALF, 0, z0), proj(ROAD_HALF, 0, z0), proj(ROAD_HALF, 0, far), proj(-ROAD_HALF, 0, far)], '#fde04733');
+        for (let m = Math.ceil((s + z0) / 3) * 3; m < s + far; m += 3) {
+          const d = m - s, a = proj(-turn.dir * 0.9, 0, d), b = proj(turn.dir * 0.9, 0, d + 0.9), c = proj(-turn.dir * 0.9, 0, d + 1.8);
+          ctx.strokeStyle = '#fde047'; ctx.lineWidth = Math.max(1.5, a.k * 0.12); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.stroke();
+        }
+      }
+    }
+    for (const e of [-ROAD_HALF, ROAD_HALF]) { const a = proj(e, 0, near), b = proj(e, 0, far); ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+    for (let m = Math.ceil((s + near) / 4) * 4; m < s + far; m += 4) for (const e of [-LANE_W / 2, LANE_W / 2]) {
+      const a = proj(e, 0, m - s), b = proj(e, 0, Math.min(far, m - s + 1.6));
+      ctx.strokeStyle = '#ffffff55'; ctx.lineWidth = Math.max(1, a.k * 0.05); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+  }
+
+  const items = [{ d: 0, draw: () => drawRunner(me, now) }];
+  const visible = (d, len = 0) => d + len > 0.3 && d < far; // ciò che è alle spalle non si disegna
+  for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => maskBoxes(o.mask, d, o.len, ENV_COLOR[o.kind], 1) }); }
+  for (const tr of match.traps) {
+    if (tr.target !== 0) continue;
+    const d = tr.s - s; if (!visible(d, tr.len)) continue;
+    const active = match.t >= tr.activeAt;
+    items.push({ d: d - 0.01, draw: () => maskBoxes(tr.mask, d, tr.len, tr.lethal ? '#f43f5e' : '#e879f9', active ? 0.95 : 0.3 + 0.2 * Math.sin(now * 25)) });
+  }
+  for (const rp of track.ramps) {
+    const d = rp.s - s; if (!visible(d, rp.len)) continue;
+    items.push({ d, draw: () => {
+      const X = laneX(rp.lane), w = LANE_W * 0.9, dn = Math.max(d, near);
+      quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 1, d + rp.len), proj(X - w / 2, 1, d + rp.len)], '#a3e635');
+      quad([proj(X - w / 2, 0.5, d + rp.len / 2), proj(X, 0.75, d + rp.len * 0.75), proj(X + w / 2, 0.5, d + rp.len / 2), proj(X, 0.62, d + rp.len * 0.62)], '#365314');
+    } });
+  }
+  if (turn && !me.turned && cut < FAR) items.push({ d: cut, draw: () => {
+    box(0, ROAD_HALF * 2, 0, 2.6, cut, 0.5, '#fde047', 0.9);
+    const c = proj(0, 1.3, cut); ctx.fillStyle = '#422006'; ctx.font = `900 ${c.k * 1.8}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(turn.dir > 0 ? '»»' : '««', c.x, c.y);
+  } });
+  const fd = track.length - s;
+  if (visible(fd, 2)) items.push({ d: fd + 5, draw: () => {
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) {
+      const x0 = -ROAD_HALF + (i * ROAD_HALF) / 3, x1 = x0 + ROAD_HALF / 3;
+      quad([proj(x0, 0, fd + j), proj(x1, 0, fd + j), proj(x1, 0, fd + j + 1), proj(x0, 0, fd + j + 1)], (i + j) % 2 ? '#fff' : '#111');
+    }
+  } });
+  items.sort((a, b) => b.d - a.d);
+  for (const it of items) it.draw();
+
+  if (speedOf(match, me) > match.cfg.cruise * 1.05) { // scie quando si accelera
+    ctx.strokeStyle = '#ffffff66'; ctx.lineWidth = 2;
+    for (let i = 0; i < 10; i++) { const x = ((i * 97 + now * 900) % (W * 1.2)) - W * 0.1, y = (i * 53) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (x - W / 2) * 0.12, y + (y - view.horizon) * 0.12); ctx.stroke(); }
+  }
+  ctx.restore();
+  if (fx.flash > 0.02) { ctx.globalAlpha = fx.flash * 0.45; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; fx.flash *= Math.exp(-dtReal * 7); }
+}
+
+// ───────── Riquadro del rivale: vista tattica dall'alto più la casella 3×3 ─────────
+function renderRival() {
+  const w = rv.clientWidth, h = rv.clientHeight, r = match.runners[1], track = match.track;
+  rctx.clearRect(0, 0, w, h);
+  const top = w * 0.12, gridH = w * 0.42, stripH = h - top - gridH - 6, AHEAD = 36, BEHIND = 4;
+  const lw = (w - 12) / 3, x0 = 6, yOf = (d) => top + stripH * (1 - (d + BEHIND) / (AHEAD + BEHIND));
+  rctx.fillStyle = '#1e293b'; rctx.fillRect(x0, top, lw * 3, stripH);
+  rctx.strokeStyle = '#ffffff22'; rctx.lineWidth = 1;
+  for (let i = 1; i < 3; i++) { rctx.beginPath(); rctx.moveTo(x0 + lw * i, top); rctx.lineTo(x0 + lw * i, top + stripH); rctx.stroke(); }
+  const hGrid = (stripH / (AHEAD + BEHIND)) * 5;
+  const mini = (mask, d, color, alpha) => {
+    if (d < -BEHIND || d > AHEAD) return;
+    const y = yOf(d) - hGrid;
+    rctx.globalAlpha = alpha;
+    for (let c = 0; c < 9; c++) if (mask & (1 << c)) { rctx.fillStyle = color; rctx.fillRect(x0 + lw * (c % 3) + 1, y + (hGrid / 3) * Math.floor(c / 3), lw - 2, hGrid / 3 - 0.5); }
+    rctx.globalAlpha = 1;
+  };
+  for (const o of track.obstacles) mini(o.mask, o.s - r.s, ENV_COLOR[o.kind], 1);
+  for (const tr of match.traps) if (tr.target === 1) mini(tr.mask, tr.s - r.s, tr.lethal ? '#f43f5e' : '#e879f9', match.t >= tr.activeAt ? 1 : 0.5);
+  const turn = track.turns[r.turnIdx];
+  if (turn && turn.s - r.s < AHEAD) { const y = yOf(turn.s - r.s); rctx.fillStyle = '#fde047'; rctx.fillRect(x0, y - 2, lw * 3, 3); rctx.font = `900 ${lw * 0.6}px system-ui`; rctx.textAlign = 'center'; rctx.fillText(turn.dir > 0 ? '»' : '«', x0 + lw * 1.5, y - 4); }
+  if (track.length - r.s < AHEAD) { rctx.fillStyle = '#fff'; rctx.fillRect(x0, yOf(track.length - r.s) - 2, lw * 3, 3); }
+  rctx.fillStyle = isStunned(match, r) ? '#fff' : '#fb7185'; rctx.beginPath(); rctx.arc(x0 + lw * (r.x + 0.5), yOf(0), lw * 0.28, 0, 7); rctx.fill();
+  if (match.t < r.shieldUntil) { rctx.strokeStyle = '#60a5fa'; rctx.lineWidth = 2; rctx.beginPath(); rctx.arc(x0 + lw * (r.x + 0.5), yOf(0), lw * 0.42, 0, 7); rctx.stroke(); }
+  // la casella occupata: Salto in alto, Corsa al centro, Scivolata in basso
+  const cell = cellOf(match, r), gy = h - gridH - 2, ch = gridH / 3;
+  for (let c = 0; c < 9; c++) {
+    rctx.fillStyle = c === cell ? '#fb7185' : '#ffffff1a';
+    rctx.fillRect(x0 + lw * (c % 3) + 1, gy + ch * Math.floor(c / 3) + 1, lw - 2, ch - 2);
+  }
+}
+
+// ───────── Ciclo ─────────
+function frame(ms) {
+  const now = ms / 1000, dtReal = Math.min(0.1, now - last || 0);
+  last = now;
+  if (!view || W !== app.clientWidth || H !== app.clientHeight) resize();
+  if (match) {
+    if (phase === 'race') {
+      acc += dtReal * opts.speed;
+      while (acc >= match.cfg.dt && !match.over) {
+        for (const a of botActions(match, 1, bot)) act(match, 1, a);
+        step(match);
+        acc -= match.cfg.dt;
+      }
+      onEvents(drainEvents(match), now);
+      if (match.over && now >= endTimer) finish();
+    }
+    if (rv.width < 4) resize();
+    render(now, dtReal); renderRival(); updateHud(now);
+  } else { ctx.fillStyle = '#0b1026'; ctx.fillRect(0, 0, W, H); }
+  requestAnimationFrame(frame);
+}
+
+rivalDeck = randomDeck();
+drawDeckScreen();
+resize();
+requestAnimationFrame(frame);
+window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), cardTap, get ui() { return ui; } };

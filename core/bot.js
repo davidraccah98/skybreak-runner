@@ -1,0 +1,76 @@
+// Un rivale automatico per provare il gioco da soli. Con err = 0 e cards = false è la "corsa perfetta" dei test.
+// Vede solo ciò che vedrebbe un giocatore: il proprio percorso, le trappole visibili, la posizione del rivale.
+
+import { CARDS } from './cards.js';
+import { rnd, speedOf, inTurnZone, isStunned } from './sim.js';
+
+export function createBot({ seed = 1, err = 0, cards = true, pace = 1 } = {}) {
+  return { rs: seed | 0, err, cards, pace, seen: new Map(), nextSwipeT: 0, nextCardT: 3 };
+}
+
+export function botActions(state, p, bot) {
+  const out = [];
+  const r = state.runners[p], rival = state.runners[1 - p];
+  if (state.over || r.dead || r.finished !== null) return out;
+  const { cfg, track } = state;
+  const v = speedOf(state, r);
+  const zone = inTurnZone(state, r);
+
+  if (!isStunned(state, r)) {
+    if (zone && state.t >= bot.nextSwipeT && r.s >= track.turns[r.turnIdx].s - cfg.turn.zone + 2) {
+      out.push({ type: 'lane', dir: track.turns[r.turnIdx].dir });
+      bot.nextSwipeT = state.t + 0.12;
+    }
+
+    const hazards = [];
+    for (const o of track.obstacles) if (o.s + o.len > r.s && o.s >= r.clearS && o.s - r.s < v * 1.8) hazards.push(o);
+    for (const tr of state.traps) if (tr.target === p && tr.s + tr.len > r.s && tr.s - r.s < v * 1.8) hazards.push(tr);
+    hazards.sort((a, b) => a.s - b.s);
+    const first = hazards[0];
+    if (first) {
+      if (!bot.seen.has(first.id)) bot.seen.set(first.id, rnd(bot) < bot.err ? 'miss' : 'see');
+      if (bot.seen.get(first.id) === 'see') {
+        let mask = 0, lethal = false;
+        for (const h of hazards) if (h.s <= first.s + 1.5) { mask |= h.mask; lethal ||= h.lethal; }
+        let best = null;
+        for (let lane = 0; lane < 3; lane++) for (let row = 0; row < 3; row++) {
+          if (mask & (1 << (row * 3 + lane))) continue;
+          if (zone && lane !== r.lane) continue;
+          const cost = Math.abs(lane - r.lane) + (row === 1 ? 0 : 0.6);
+          if (!best || cost < best.cost) best = { lane, row, cost };
+        }
+        const dist = first.s - r.s, air = r.y > 0 || r.vy > 0;
+        if (!best) {
+          const slot = r.hand.findIndex((c) => c.card === 'scudo');
+          if (slot >= 0 && r.mana >= CARDS.scudo.cost && state.t >= r.shieldUntil && dist < v * 1.2) out.push({ type: 'card', slot, place: 0 });
+        } else {
+          if (best.lane !== r.lane) out.push({ type: 'lane', dir: Math.sign(best.lane - r.lane) });
+          if (best.row === 0 && !air && dist <= v * 0.15 + 0.3) out.push({ type: 'jump' });
+          if (best.row === 2 && dist <= v * 0.12 + 0.3) {
+            if (air) { if (!r.fastFall) out.push({ type: 'slide' }); }
+            else if (r.slideT < 0.3) out.push({ type: 'slide' });
+          }
+        }
+      }
+    }
+  }
+
+  if (bot.cards && state.t >= bot.nextCardT) {
+    bot.nextCardT = state.t + (0.5 + rnd(bot) * 1.5) / bot.pace;
+    const keep = rnd(bot) * 3; // un po' di Mana tenuto da parte
+    const options = [];
+    r.hand.forEach((c, slot) => {
+      const card = CARDS[c.card];
+      if (card.family === 'defense' || r.mana < card.cost + keep) return;
+      if (card.family === 'trap' && rival.s + cfg.cruise * card.lead >= track.length) return;
+      options.push({ slot, card });
+    });
+    if (options.length) {
+      const { slot, card } = options[Math.floor(rnd(bot) * options.length)];
+      const lane = rival.lane;
+      const place = card.shape === 'cell' ? 3 + lane : card.shape === 'column' ? lane : card.shape === 'row' ? 1 : 0;
+      out.push({ type: 'card', slot, place });
+    }
+  }
+  return out;
+}

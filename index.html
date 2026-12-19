@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b1026">
+<title>Skybreak Runner · prototipo</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Runner">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="road"></canvas>
+
+  <div id="hud" hidden>
+    <div id="progress"><i id="p-me"></i><i id="p-rival"></i></div>
+    <div id="rival-box">
+      <canvas id="rival"></canvas>
+      <div id="rival-label">RIVALE</div>
+    </div>
+    <div id="status"></div>
+    <div id="toast"></div>
+    <div id="turn-hint" hidden></div>
+    <div id="hand"></div>
+    <div id="mana"><div id="mana-fill"></div><div id="mana-pips"></div><b id="mana-num">10</b></div>
+  </div>
+
+  <div id="count" hidden></div>
+
+  <section id="screen-deck" class="screen">
+    <h1>Skybreak <span>Runner</span></h1>
+    <p class="sub">Prototipo dei comandi · carte di prova</p>
+    <h2>Il tuo mazzo <b id="deck-count">0/6</b></h2>
+    <div id="deck-list"></div>
+    <h2>Mazzo del rivale <small>(pubblico prima del via)</small></h2>
+    <div id="rival-deck"></div>
+    <h2>Prova</h2>
+    <div id="options"></div>
+    <button id="go" class="primary">Via!</button>
+    <p class="help">Strada: swipe ← → corsia · ↑ salto · ↓ scivolata · due swipe verso la curva per svoltare.<br>
+      Carte: primo tocco seleziona, secondo tocco sceglie la casella.<br>
+      Tastiera: frecce per correre · 1 2 3 scelgono la carta · W A S D spostano la casella · di nuovo il numero (o Spazio) la gioca.</p>
+  </section>
+
+  <section id="screen-end" class="screen" hidden>
+    <h1 id="end-title"></h1>
+    <p id="end-sub" class="sub"></p>
+    <div id="end-stats"></div>
+    <button id="again" class="primary">Rivincita</button>
+    <button id="back">Cambia mazzo</button>
+  </section>
+</div>
+<script type="module" src="main.js"></script>
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
+</body>
+</html>

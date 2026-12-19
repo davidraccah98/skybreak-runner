@@ -1,0 +1,236 @@
+// La simulazione del Runner: pura, a passi fissi, riproducibile dal seme e dal registro dei comandi.
+// Nessuna grafica qui dentro. Regole in docs/giochi/02_Runner.md; i punti provvisori sono marcati PROVA.
+
+import { CARDS, placementMask } from './cards.js';
+import { makeConfig } from './config.js';
+
+const EPS = 1e-9;
+
+// Generatore casuale con stato intero (mulberry32), così lo stato della gara resta serializzabile.
+export function rnd(holder) {
+  holder.rs = (holder.rs + 0x6d2b79f5) | 0;
+  let t = Math.imul(holder.rs ^ (holder.rs >>> 15), 1 | holder.rs);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function makeRunner(id, deck, seed, cfg, deal) {
+  // Ogni copia ha un'identità propria (es. "blocco#2"): serve alla pesca e a legare la selezione alla copia.
+  const count = {};
+  const copies = deck.map((card) => ({ uid: `${card}#${(count[card] = (count[card] ?? 0) + 1)}`, card }));
+  const r = {
+    id, rs: seed | 0,
+    s: 0, lane: 1, x: 1, y: 0, vy: 0, slideT: 0, fastFall: false, slideOnLand: false,
+    mods: [], hitAt: -1, clearS: -1, shieldUntil: -1,
+    turnIdx: 0, turnSwipes: 0, turned: false,
+    mana: cfg.manaStart, hand: [], reserve: [],
+    finished: null, dead: false,
+    stats: { hits: 0, turnsMissed: 0, cardsPlayed: 0, manaSpent: 0, shieldsUsed: 0 },
+  };
+  if (deal) { r.hand = deal.hand.map((uid) => copies.find((c) => c.uid === uid)); r.reserve = deal.reserve.map((uid) => copies.find((c) => c.uid === uid)); }
+  else {
+    // Mano iniziale casuale: tre copie senza reinserimento, nessuna sostituzione.
+    for (let i = copies.length - 1; i > 0; i--) { const j = Math.floor(rnd(r) * (i + 1)); [copies[i], copies[j]] = [copies[j], copies[i]]; }
+    r.hand = copies.slice(0, 3); r.reserve = copies.slice(3);
+  }
+  return r;
+}
+
+// decks: due mazzi di sei id di carta. deal (facoltativo, per i test): mani e riserve fissate.
+export function createMatch({ track, decks, seed = 1, config = {}, deal = null }) {
+  const cfg = makeConfig(config);
+  for (const d of decks) {
+    if (d.length !== 6) throw new Error('Il mazzo ha sei copie');
+    for (const c of d) if (!CARDS[c]) throw new Error(`Carta sconosciuta: ${c}`);
+  }
+  return {
+    cfg, track, seed, tick: 0, t: 0, over: false, winner: null,
+    runners: [makeRunner(0, decks[0], seed * 7919 + 1, cfg, deal?.[0]), makeRunner(1, decks[1], seed * 104729 + 2, cfg, deal?.[1])],
+    traps: [], nextId: 1, events: [], log: [],
+  };
+}
+
+export function speedOf(state, r) {
+  const { cfg } = state;
+  let m = 1;
+  for (const e of r.mods) if (state.t < e.until) m *= e.mult; // PROVA: più copie si moltiplicano
+  if (r.hitAt >= 0) {
+    const k = (state.t - r.hitAt - cfg.hit.stun) / cfg.hit.recover;
+    m *= k <= 0 ? cfg.hit.slow : k >= 1 ? 1 : cfg.hit.slow + (1 - cfg.hit.slow) * k;
+  }
+  return cfg.cruise * m;
+}
+
+export const isStunned = (state, r) => r.hitAt >= 0 && state.t < r.hitAt + state.cfg.hit.stun;
+export const inTurnZone = (state, r) => {
+  const turn = state.track.turns[r.turnIdx];
+  return !!turn && !r.turned && r.s >= turn.s - state.cfg.turn.zone && r.s < turn.s;
+};
+// Casella occupata: riga 0 Salto, 1 Corsa, 2 Scivolata; colonna = corsia più vicina.
+export function cellOf(state, r) {
+  const row = r.y > state.cfg.airThreshold ? 0 : r.y === 0 && r.slideT > 0 ? 2 : 1;
+  return row * 3 + Math.round(r.x);
+}
+
+function emit(state, type, p, data = {}) { state.events.push({ t: state.t, tick: state.tick, type, p, ...data }); }
+
+// Un comando di un giocatore. Si applica subito, fra un passo e l'altro, nell'ordine di arrivo.
+// { type: 'lane', dir: -1 | 1 } | { type: 'jump' } | { type: 'slide' } | { type: 'card', slot, place }
+export function act(state, p, a) {
+  const r = state.runners[p];
+  if (state.over || r.dead || r.finished !== null) return { ok: false, reason: 'gara finita' };
+  state.log.push({ tick: state.tick, p, a });
+  if (a.type === 'card') return playCard(state, p, a.slot, a.place ?? 0);
+  if (isStunned(state, r)) return { ok: false, reason: 'urto' };
+  const { cfg } = state;
+  if (a.type === 'lane') {
+    if (inTurnZone(state, r)) {
+      // PROVA (sezione 02): nella zona segnalata gli swipe laterali valgono per la svolta, non per la corsia.
+      const turn = state.track.turns[r.turnIdx];
+      if (a.dir !== turn.dir) return { ok: false, reason: 'verso opposto alla curva' };
+      r.turnSwipes++;
+      if (r.turnSwipes >= cfg.turn.swipes) { r.turned = true; emit(state, 'turned', p, { dir: turn.dir }); }
+      return { ok: true, turn: true };
+    }
+    const lane = Math.max(0, Math.min(2, r.lane + a.dir));
+    if (lane === r.lane) return { ok: false, reason: 'bordo' }; // PROVA: swipe contro il muro laterale senza effetto
+    r.lane = lane;
+    return { ok: true };
+  }
+  if (a.type === 'jump') {
+    if (r.y > 0 || r.vy > 0) return { ok: false, reason: 'in volo' };
+    r.vy = (4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0; // anche da una scivolata in corso
+    return { ok: true };
+  }
+  if (a.type === 'slide') {
+    if (r.y > 0 || r.vy > 0) { r.fastFall = true; r.slideOnLand = true; } // in volo: discesa accelerata, poi scivolata
+    else r.slideT = cfg.slideTime;
+    return { ok: true };
+  }
+  return { ok: false, reason: 'comando sconosciuto' };
+}
+
+function playCard(state, p, slot, place) {
+  const { cfg, track } = state;
+  const r = state.runners[p], rival = state.runners[1 - p];
+  const copy = r.hand[slot];
+  if (!copy) return { ok: false, reason: 'spazio vuoto' };
+  const card = CARDS[copy.card];
+  if (r.mana + EPS < card.cost) return { ok: false, reason: 'Mana insufficiente' };
+  let mask = 0;
+  if (card.shape !== 'none') { mask = placementMask(card.shape, place); if (!mask) return { ok: false, reason: 'posizione non valida' }; }
+
+  if (card.family === 'trap') {
+    // Posizione = posizione del rivale al lancio + velocità di crociera × anticipo. Poi non insegue.
+    const s = rival.s + cfg.cruise * card.lead;
+    if (s >= track.length && cfg.trapBeyondFinish === 'block') return { ok: false, reason: 'oltre il traguardo' };
+    state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s, len: 1, mask, lethal: !!card.lethal, castAt: state.t, activeAt: state.t + card.arm });
+  } else if (card.family === 'boost') r.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
+  else if (card.family === 'penalty') rival.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
+  else if (card.family === 'defense') r.shieldUntil = state.t + card.duration; // PROVA: una seconda copia rinnova la durata
+
+  r.mana -= card.cost; r.stats.cardsPlayed++; r.stats.manaSpent += card.cost;
+  // Pesca: una delle tre copie in riserva entra nello spazio liberato, poi la copia giocata va in riserva.
+  const i = Math.floor(rnd(r) * r.reserve.length);
+  r.hand[slot] = r.reserve[i];
+  r.reserve[i] = copy;
+  emit(state, 'card', p, { card: card.id, uid: copy.uid, slot, place, drew: r.hand[slot].uid });
+  return { ok: true, card: card.id, drew: r.hand[slot].uid };
+}
+
+function land(r, cfg) {
+  r.y = 0; r.vy = 0; r.fastFall = false;
+  if (r.slideOnLand) { r.slideT = cfg.slideTime; r.slideOnLand = false; }
+}
+
+function ordinaryHit(state, r, p, endS, what) {
+  const { cfg } = state;
+  r.s = Math.max(r.s, endS + cfg.hit.skip); // riparte oltre l'ostacolo, rallentato
+  r.clearS = r.s; r.hitAt = state.t;
+  r.y = 0; r.vy = 0; r.slideT = 0; r.fastFall = false; r.slideOnLand = false; r.x = r.lane;
+  r.stats.hits++;
+  emit(state, 'hit', p, { what });
+}
+
+function stepRunner(state, p) {
+  const { cfg, track } = state, dt = cfg.dt;
+  const r = state.runners[p];
+  if (r.dead || r.finished !== null) return;
+
+  r.mana = Math.min(cfg.manaMax, r.mana + cfg.manaRegen * dt); // segue il tempo, anche da rallentati
+  if (r.mods.length) r.mods = r.mods.filter((e) => state.t < e.until);
+
+  const dx = r.lane - r.x;
+  if (dx !== 0) { const stepX = dt / cfg.laneChange; r.x = Math.abs(dx) <= stepX ? r.lane : r.x + Math.sign(dx) * stepX; }
+
+  if (r.y > 0 || r.vy > 0) {
+    const g = (8 * cfg.jumpHeight) / (cfg.jumpTime * cfg.jumpTime);
+    r.vy = r.fastFall ? -cfg.fastFallSpeed : r.vy - g * dt;
+    r.y += r.vy * dt;
+    if (r.y <= 0) land(r, cfg);
+  } else if (r.slideT > 0) r.slideT = Math.max(0, r.slideT - dt);
+
+  const v = speedOf(state, r), prevS = r.s;
+  r.s += v * dt;
+
+  for (const ramp of track.ramps) {
+    if (prevS < ramp.s && r.s >= ramp.s && Math.round(r.x) === ramp.lane && r.y === 0) {
+      const g = (8 * cfg.jumpHeight) / (cfg.jumpTime * cfg.jumpTime);
+      r.vy = (g * cfg.rampTime) / 2; r.slideT = 0;
+      emit(state, 'ramp', p);
+    }
+  }
+
+  const turn = track.turns[r.turnIdx];
+  if (turn && r.s >= turn.s) {
+    if (!r.turned) { r.stats.turnsMissed++; ordinaryHit(state, r, p, turn.s, 'curva'); }
+    r.turnIdx++; r.turned = false; r.turnSwipes = 0;
+  }
+
+  // Collisioni: tutto ciò che il corridore attraversa in questo passo si risolve insieme; il letale prevale.
+  const bit = 1 << cellOf(state, r);
+  const touched = [];
+  const check = (o, isTrap) => {
+    if (o.s >= r.s || o.s + o.len <= prevS || o.s < r.clearS) return;
+    if (isTrap && state.t < o.activeAt) return;
+    if (o.mask & bit) touched.push(o);
+  };
+  for (const o of track.obstacles) check(o, false);
+  for (const tr of state.traps) if (tr.target === p) check(tr, true);
+  if (touched.length) {
+    const endS = Math.max(...touched.map((o) => o.s + o.len));
+    const lethal = touched.some((o) => o.lethal);
+    state.traps = state.traps.filter((tr) => !touched.includes(tr));
+    if (state.t < r.shieldUntil) {
+      r.shieldUntil = -1; r.clearS = endS; r.stats.shieldsUsed++;
+      emit(state, 'shield', p, { lethal });
+    } else if (lethal) { r.dead = true; emit(state, 'dead', p); return; }
+    else ordinaryHit(state, r, p, endS, touched[0].card ?? touched[0].kind);
+  }
+
+  if (r.s >= track.length) {
+    r.finished = state.t + (track.length - prevS) / v; // istante preciso di attraversamento
+    emit(state, 'finish', p, { time: r.finished });
+  }
+}
+
+export function step(state) {
+  if (state.over) return state;
+  stepRunner(state, 0);
+  stepRunner(state, 1);
+  state.traps = state.traps.filter((tr) => tr.s + tr.len > state.runners[tr.target].s);
+
+  const [a, b] = state.runners;
+  let winner = null;
+  if (a.dead || b.dead) winner = a.dead && b.dead ? 'draw' : a.dead ? 1 : 0;
+  else if (a.finished !== null || b.finished !== null) {
+    // PROVA: l'arrivo nello stesso istante esatto è una parità esplicita (regola ancora da scegliere).
+    if (a.finished !== null && b.finished !== null) winner = Math.abs(a.finished - b.finished) < EPS ? 'draw' : a.finished < b.finished ? 0 : 1;
+    else winner = a.finished !== null ? 0 : 1;
+  }
+  state.tick++; state.t = state.tick * state.cfg.dt;
+  if (winner !== null) { state.over = true; state.winner = winner; emit(state, 'over', null, { winner }); }
+  return state;
+}
+
+export function drainEvents(state) { const e = state.events; state.events = []; return e; }
