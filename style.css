@@ -41,11 +41,13 @@ body { display: flex; justify-content: center; }
   box-shadow: 0 4px 14px #000a; transition: transform .08s, filter .15s; }
 .card .cost { position: absolute; top: calc(var(--u) * 1.2); left: calc(var(--u) * 1.2); width: calc(var(--u) * 7); height: calc(var(--u) * 7); border-radius: 50%;
   display: grid; place-items: center; background: #38bdf8; color: #04122b; font-weight: 900; font-size: calc(var(--u) * 4.2); }
-.card .name { position: absolute; left: 0; right: 0; bottom: calc(var(--u) * 1.5); text-align: center; font-weight: 800; font-size: calc(var(--u) * 3.6); }
-.card .icon { position: absolute; inset: 26% 24% 24% 24%; display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); gap: 2px; }
+.card .name { position: absolute; left: 0; right: 0; bottom: calc(var(--u) * 1.2); text-align: center; font-weight: 800; font-size: calc(var(--u) * 3.3); line-height: 1.1; }
+.card .name small { display: block; font-weight: 600; font-size: .68em; opacity: .7; text-transform: uppercase; letter-spacing: .06em; min-height: 1em; }
+.card:active { transform: scale(.94); }
+.card .icon { position: absolute; inset: 20% 24% 30% 24%; display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); gap: 2px; }
 .card .icon i { background: #ffffff18; border-radius: 2px; }
 .card .icon i.on { background: var(--fam); }
-.card .glyph { position: absolute; inset: 22% 0 22% 0; display: grid; place-items: center; font-size: calc(var(--u) * 13); }
+.card .glyph { position: absolute; inset: 14% 0 30% 0; display: grid; place-items: center; font-size: calc(var(--u) * 13); }
 .card.trap { --fam: #e879f9; border-color: #e879f988; }
 .card.lethal { --fam: #f43f5e; border-color: #f43f5e; }
 .card.boost { --fam: #4ade80; border-color: #4ade8088; }

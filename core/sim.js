@@ -1,7 +1,7 @@
 // La simulazione del Runner: pura, a passi fissi, riproducibile dal seme e dal registro dei comandi.
 // Nessuna grafica qui dentro. Regole in docs/giochi/02_Runner.md; i punti provvisori sono marcati PROVA.
 
-import { CARDS, placementMask } from './cards.js';
+import { CARDS, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
 
 const EPS = 1e-9;
@@ -75,12 +75,12 @@ export function cellOf(state, r) {
 function emit(state, type, p, data = {}) { state.events.push({ t: state.t, tick: state.tick, type, p, ...data }); }
 
 // Un comando di un giocatore. Si applica subito, fra un passo e l'altro, nell'ordine di arrivo.
-// { type: 'lane', dir: -1 | 1 } | { type: 'jump' } | { type: 'slide' } | { type: 'card', slot, place }
+// { type: 'lane', dir: -1 | 1 } | { type: 'jump' } | { type: 'slide' } | { type: 'card', slot }
 export function act(state, p, a) {
   const r = state.runners[p];
   if (state.over || r.dead || r.finished !== null) return { ok: false, reason: 'gara finita' };
   state.log.push({ tick: state.tick, p, a });
-  if (a.type === 'card') return playCard(state, p, a.slot, a.place ?? 0);
+  if (a.type === 'card') return playCard(state, p, a.slot);
   if (isStunned(state, r)) return { ok: false, reason: 'urto' };
   const { cfg } = state;
   if (a.type === 'lane') {
@@ -110,21 +110,20 @@ export function act(state, p, a) {
   return { ok: false, reason: 'comando sconosciuto' };
 }
 
-function playCard(state, p, slot, place) {
+function playCard(state, p, slot) {
   const { cfg, track } = state;
   const r = state.runners[p], rival = state.runners[1 - p];
   const copy = r.hand[slot];
   if (!copy) return { ok: false, reason: 'spazio vuoto' };
   const card = CARDS[copy.card];
   if (r.mana + EPS < card.cost) return { ok: false, reason: 'Mana insufficiente' };
-  let mask = 0;
-  if (card.shape !== 'none') { mask = placementMask(card.shape, place); if (!mask) return { ok: false, reason: 'posizione non valida' }; }
+  const lane = Math.round(r.x); // la mira: la corsia in cui si trova chi gioca la carta
 
   if (card.family === 'trap') {
     // Posizione = posizione del rivale al lancio + velocità di crociera × anticipo. Poi non insegue.
     const s = rival.s + cfg.cruise * card.lead;
     if (s >= track.length && cfg.trapBeyondFinish === 'block') return { ok: false, reason: 'oltre il traguardo' };
-    state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s, len: cfg.trapLen, mask, lethal: !!card.lethal, castAt: state.t, activeAt: state.t + card.arm });
+    state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s, len: card.len ?? cfg.trapLen, kind: card.kind, lane: card.shape === 'lane' ? lane : null, mask: cardMask(card, lane), lethal: !!card.lethal, castAt: state.t, activeAt: state.t + card.arm });
   } else if (card.family === 'boost') r.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
   else if (card.family === 'penalty') rival.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
   else if (card.family === 'defense') r.shieldUntil = state.t + card.duration; // PROVA: una seconda copia rinnova la durata
@@ -134,7 +133,7 @@ function playCard(state, p, slot, place) {
   const i = Math.floor(rnd(r) * r.reserve.length);
   r.hand[slot] = r.reserve[i];
   r.reserve[i] = copy;
-  emit(state, 'card', p, { card: card.id, uid: copy.uid, slot, place, drew: r.hand[slot].uid });
+  emit(state, 'card', p, { card: card.id, uid: copy.uid, slot, lane, drew: r.hand[slot].uid });
   return { ok: true, card: card.id, drew: r.hand[slot].uid };
 }
 
@@ -172,7 +171,15 @@ function stepRunner(state, p) {
       if (state.t <= r.jumpBuf) { r.vy = (4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0; } // salto messo in coda
       r.jumpBuf = -1;
     }
-  } else if (r.slideT > 0) r.slideT = Math.max(0, r.slideT - dt);
+  } else if (r.slideT > 0) {
+    r.slideT = Math.max(0, r.slideT - dt);
+    // non ci si rialza sotto qualcosa: la scivolata dura finché sopra c'è un ostacolo che colpirebbe chi sta in piedi
+    if (r.slideT === 0 && cfg.slideHold) {
+      const lane = Math.round(r.x), stand = 1 << (3 + lane), low = 1 << (6 + lane);
+      const over = (o) => o.s - 1 < r.s && r.s < o.s + o.len + 0.5 && (o.mask & stand) && !(o.mask & low);
+      if (track.obstacles.some(over) || state.traps.some((tr) => tr.target === p && over(tr))) r.slideT = dt;
+    }
+  }
 
   const v = speedOf(state, r), prevS = r.s;
   r.s += v * dt;
@@ -195,7 +202,8 @@ function stepRunner(state, p) {
   const bit = 1 << cellOf(state, r);
   const touched = [];
   const check = (o, isTrap) => {
-    if (o.s >= r.s || o.s + o.len <= prevS || o.s < r.clearS) return;
+    const m = Math.min(cfg.margin, o.len / 4);
+    if (o.s + m >= r.s || o.s + o.len - m <= prevS || o.s < r.clearS) return;
     if (isTrap && state.t < o.activeAt) return;
     if (o.mask & bit) touched.push(o);
   };

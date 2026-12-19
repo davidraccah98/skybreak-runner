@@ -39,7 +39,8 @@ export function checkTrack(track, cfg) {
   return problems;
 }
 
-// Pista campione: 1200 m, cioè 60 secondi alla velocità di crociera. Tre corsie, tre curve, due rampe, tre strettoie.
+// Pista campione: 1200 m, cioè 60 secondi alla velocità di crociera. Tre corsie, due rampe, tre strettoie.
+// Per ora è un rettilineo: le curve (doppio swipe) restano nelle regole ma non su questa pista.
 export const SAMPLE_TRACK = buildTrack({
   id: 'campione-1',
   name: 'Pista campione',
@@ -52,7 +53,6 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 100, kind: 'low', lanes: [0, 1, 2] },
     { s: 125, kind: 'wall', lanes: [0, 2] }, // strettoia: resta solo il centro...
     { s: 125, kind: 'high', lanes: [1] }, // ...e solo in scivolata
-    { s: 165, kind: 'turn', dir: 1 },
     { s: 185, kind: 'ramp', lane: 1 },
     { s: 190, kind: 'low', lanes: [1] }, // la rampa la scavalca
     { s: 215, kind: 'wall', lanes: [1, 2] },
@@ -62,7 +62,6 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 285, kind: 'low', lanes: [0, 1, 2] },
     { s: 300, kind: 'high', lanes: [0, 1] },
     { s: 300, kind: 'wall', lanes: [2] },
-    { s: 335, kind: 'turn', dir: -1 },
     { s: 355, kind: 'wall', lanes: [0, 2] }, // strettoia lunga
     { s: 363, kind: 'low', lanes: [1] },
     { s: 390, kind: 'ramp', lane: 0 },
@@ -72,7 +71,6 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 450, kind: 'low', lanes: [0, 1, 2] },
     { s: 470, kind: 'wall', lanes: [0, 1] },
     { s: 490, kind: 'wall', lanes: [1, 2] },
-    { s: 520, kind: 'turn', dir: 1 },
     { s: 540, kind: 'wall', lanes: [0, 2] },
     { s: 540, kind: 'high', lanes: [1] },
     { s: 560, kind: 'low', lanes: [0, 1, 2] },

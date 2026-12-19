@@ -42,7 +42,7 @@ export function botActions(state, p, bot) {
         const dist = first.s - r.s, air = r.y > 0 || r.vy > 0;
         if (!best) {
           const slot = r.hand.findIndex((c) => c.card === 'scudo');
-          if (slot >= 0 && r.mana >= CARDS.scudo.cost && state.t >= r.shieldUntil && dist < v * 1.2) out.push({ type: 'card', slot, place: 0 });
+          if (slot >= 0 && r.mana >= CARDS.scudo.cost && state.t >= r.shieldUntil && dist < v * 1.2) out.push({ type: 'card', slot });
         } else {
           if (best.lane !== r.lane) out.push({ type: 'lane', dir: Math.sign(best.lane - r.lane) });
           if (best.row === 0 && !air && dist <= v * 0.15 + 0.3) out.push({ type: 'jump' });
@@ -67,9 +67,7 @@ export function botActions(state, p, bot) {
     });
     if (options.length) {
       const { slot, card } = options[Math.floor(rnd(bot) * options.length)];
-      const lane = rival.lane;
-      const place = card.shape === 'cell' ? 3 + lane : card.shape === 'column' ? lane : card.shape === 'row' ? 1 : 0;
-      out.push({ type: 'card', slot, place });
+      out.push({ type: 'card', slot });
     }
   }
   return out;

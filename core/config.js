@@ -2,20 +2,22 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.2',
+  version: 'runner-0.3',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
   cruise: 20, // velocità di crociera, m/s (la pista campione resta da 60 secondi)
 
   laneChange: 0.16, // durata di un cambio corsia, s
-  jumpTime: 0.8, // durata di un salto, s
-  jumpHeight: 1.7, // altezza massima del salto, m
+  jumpTime: 1.15, // durata di un salto, s
+  jumpHeight: 2.1, // altezza massima del salto, m
   airThreshold: 0.5, // sopra questa altezza il corridore occupa la riga "Salto"
-  slideTime: 0.85, // durata di una scivolata, s
-  fastFallSpeed: 14, // discesa accelerata con swipe in basso in volo, m/s
-  rampTime: 1.3, // durata del volo da una rampa, s
+  slideTime: 1.2, // durata di una scivolata, s
+  fastFallSpeed: 32, // discesa accelerata con swipe in basso in volo, m/s
+  rampTime: 1.6, // durata del volo da una rampa, s
 
   inputBuffer: 0.2, // s: un salto chiesto poco prima di atterrare parte all'atterraggio
   trapLen: 1.5, // profondità di una trappola, m
+  margin: 0.3, // bordi tolleranti: l'ostacolo conta un po' meno della sua sagoma, m per lato
+  slideHold: true, // la scivolata si prolunga da sola finché si è sotto qualcosa
 
   manaStart: 10,
   manaMax: 10,
@@ -33,7 +35,6 @@ export const DEFAULT_CONFIG = {
     swipes: 2, // swipe verso la curva richiesti
   },
 
-  selectWindow: 2.0, // s entro cui deve arrivare il secondo tocco su una carta
   trapBeyondFinish: 'block', // 'block' | 'allow': trappola che cadrebbe oltre il traguardo
 };
 

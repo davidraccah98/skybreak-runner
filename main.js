@@ -1,7 +1,7 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, cellOf, inTurnZone, isStunned,
-  createBot, botActions, createSelection, tap, expire, isSelected,
+  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, cellOf, inTurnZone, isStunned,
+  createBot, botActions,
 } from './core/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -12,19 +12,18 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const OPTIONS = [
   { key: 'layout', label: 'Disposizione carte', values: [['basso', 'Basso'], ['arco', 'Arco'], ['misto', 'Misto']] },
   { key: 'mirror', label: 'Speculare (mancini)', values: [[false, 'No'], [true, 'Sì']] },
-  { key: 'fire', label: 'Secondo tocco', values: [['down', 'Al contatto'], ['up', 'Al rilascio']] },
   { key: 'tempo', label: 'Ritmo del gioco', values: [[1, '×1'], [1.25, '×1,25'], [1.5, '×1,5']] },
   { key: 'regen', label: 'Mana al secondo', values: [[1, '1'], [1.5, '1,5'], [2, '2']] },
   { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
 ];
 const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
-const opts = { layout: 'basso', mirror: false, fire: 'down', regen: 1.5, bot: 'medio', tempo: 1 };
+const opts = { layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
 try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
 
 let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
 let rivalDeck = [];
-let match = null, bot = null, sel = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
+let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
 const fx = { rot: 0, flash: 0, flashColor: '#f43f5e', toastT: 0 };
 
 // ───────── Schermata del mazzo ─────────
@@ -80,8 +79,7 @@ function start() {
   const seed = Math.floor(Math.random() * 1e6) + 1;
   match = createMatch({ track: SAMPLE_TRACK, decks: [deck, rivalDeck], seed, config: { manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
-  sel = createSelection(match.cfg.selectWindow);
-  ui = { swipes: 0, selects: 0, plays: 0, cancelled: 0, refused: 0, playMs: [], rivalNote: '', rivalNoteT: 0 };
+  ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
   acc = 0; fx.rot = 0; fx.flash = 0;
   app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
   $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
@@ -102,16 +100,13 @@ function finish() {
   const f = (r) => (r.dead ? 'eliminato' : r.finished !== null ? `${r.finished.toFixed(2)} s` : `${Math.floor(r.s)} m`);
   $('end-title').innerHTML = w === 0 ? 'Hai <span>vinto</span>' : w === 1 ? 'Hai perso' : 'Parità';
   $('end-sub').textContent = me.dead ? 'Eliminato da una carta letale.' : rival.dead ? 'Rivale eliminato da una carta letale.' : 'Primo al traguardo.';
-  const avg = ui.playMs.length ? Math.round((ui.playMs.reduce((a, b) => a + b, 0) / ui.playMs.length) * 1000) : null;
   const rows = [
     ['Tu', f(me)], ['Rivale', f(rival)],
     ['Urti (tu · rivale)', `${me.stats.hits} · ${rival.stats.hits}`],
     ['Curve mancate', me.stats.turnsMissed],
     ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
     ['Mana speso', me.stats.manaSpent],
-    ['Selezioni annullate', ui.cancelled],
     ['Carte rifiutate', ui.refused],
-    ['Dal primo al secondo tocco', avg === null ? '—' : `${avg} ms`],
     ['Swipe di corsa', ui.swipes],
     ['Seme · versione', `${match.seed} · ${match.cfg.version}`],
   ];
@@ -134,60 +129,28 @@ road.addEventListener('pointermove', (e) => {
 });
 for (const ev of ['pointerup', 'pointercancel']) road.addEventListener(ev, (e) => touches.delete(e.pointerId));
 
-// ───────── Carte: primo tocco seleziona, secondo tocco sceglie la casella ─────────
-const pendingUp = new Map();
-const kb = { slot: null, col: 1, row: 1 }; // cursore della tastiera sulla carta selezionata
+// ───────── Carte: un tocco. Le trappole a corsia cadono nella corsia in cui ti trovi ─────────
 const nowS = () => performance.now() / 1000;
-function cellFromEvent(el, e) {
-  const r = el.getBoundingClientRect();
-  return { col: clamp(Math.floor(((e.clientX - r.left) / r.width) * 3), 0, 2), row: clamp(Math.floor(((e.clientY - r.top) / r.height) * 3), 0, 2) };
-}
-function cardTap(slot, cell) {
+function playSlot(slot) {
   if (phase !== 'race') return;
-  const copy = match.runners[0].hand[slot], card = CARDS[copy.card];
-  const res = tap(sel, slot, copy.uid, card.shape, cell, nowS());
-  if (res.type === 'select') { ui.selects++; return; }
-  const out = act(match, 0, { type: 'card', slot, place: res.place });
-  if (out.ok) { ui.plays++; ui.playMs.push(res.elapsed); }
+  const out = act(match, 0, { type: 'card', slot });
+  if (out.ok) ui.plays++;
   else { ui.refused++; toast(out.reason, '#fbbf24'); }
 }
 $('hand').addEventListener('pointerdown', (e) => {
   const el = e.target.closest('.card');
-  if (!el || phase !== 'race') return;
+  if (!el) return;
   e.preventDefault();
-  const slot = +el.dataset.slot, copy = match.runners[0].hand[slot];
-  if (opts.fire === 'up' && isSelected(sel, slot, copy.uid, nowS())) { try { el.setPointerCapture(e.pointerId); } catch {} pendingUp.set(e.pointerId, { slot, el }); return; }
-  cardTap(slot, cellFromEvent(el, e));
+  playSlot(+el.dataset.slot);
 });
-$('hand').addEventListener('pointerup', (e) => {
-  const p = pendingUp.get(e.pointerId);
-  if (!p) return;
-  pendingUp.delete(e.pointerId);
-  cardTap(p.slot, cellFromEvent(p.el, e));
-});
-$('hand').addEventListener('pointercancel', (e) => pendingUp.delete(e.pointerId));
 
 addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (k === 'arrowleft') runAction({ type: 'lane', dir: -1 });
-  else if (k === 'arrowright') runAction({ type: 'lane', dir: 1 });
-  else if (k === 'arrowup') runAction({ type: 'jump' });
-  else if (k === 'arrowdown') runAction({ type: 'slide' });
-  else if ('123'.includes(k) && k.length === 1) {
-    // primo tasto: seleziona con il cursore al centro; lo stesso tasto di nuovo (o Spazio/Invio): gioca dove sta il cursore
-    const slot = +k - 1;
-    if (phase !== 'race') return;
-    if (kb.slot === slot && isSelected(sel, slot, match.runners[0].hand[slot].uid, nowS())) { cardTap(slot, kb); kb.slot = null; }
-    else { if (!isSelected(sel, slot, match.runners[0].hand[slot].uid, nowS())) cardTap(slot, { col: 1, row: 1 }); kb.slot = slot; kb.col = 1; kb.row = 1; }
-  } else if ('wasd'.includes(k) && k.length === 1) {
-    if (phase !== 'race' || kb.slot === null || !sel.slots[kb.slot]) return;
-    if (k === 'a') kb.col = Math.max(0, kb.col - 1); if (k === 'd') kb.col = Math.min(2, kb.col + 1);
-    if (k === 'w') kb.row = Math.max(0, kb.row - 1); if (k === 's') kb.row = Math.min(2, kb.row + 1);
-    sel.slots[kb.slot].at = nowS(); // muovere il cursore tiene viva la selezione
-  } else if (k === ' ' || k === 'enter') {
-    if (phase !== 'race' || kb.slot === null || !sel.slots[kb.slot]) return;
-    cardTap(kb.slot, kb); kb.slot = null;
-  }
+  if (k === 'arrowleft' || k === 'a') runAction({ type: 'lane', dir: -1 });
+  else if (k === 'arrowright' || k === 'd') runAction({ type: 'lane', dir: 1 });
+  else if (k === 'arrowup' || k === 'w' || k === ' ') runAction({ type: 'jump' });
+  else if (k === 'arrowdown' || k === 's') runAction({ type: 'slide' });
+  else if ('123'.includes(k) && k.length === 1) playSlot(+k - 1);
   else return;
   e.preventDefault();
 });
@@ -195,34 +158,26 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ───────── Mano e HUD ─────────
 let handShown = [null, null, null];
-const GRID = {
-  cell: ['↑', '↑', '↑', '●', '●', '●', '↓', '↓', '↓'],
-  column: ['SX', 'C', 'DX'], row: ['SALTO', 'CORSA', 'SCIVOLA'], none: ['TOCCA'],
-};
 const GLYPH = { scatto: '⚡', zavorra: '⚓', scudo: '🛡' };
-function cardHTML(card) {
-  const on = (i) => (card.shape === 'cell' ? i === 4 : card.shape === 'column' ? i % 3 === 1 : card.shape === 'row' ? Math.floor(i / 3) === 1 : false);
+// L'icona di una carta a corsia mostra dal vivo dove cadrebbe: la colonna accesa è la corsia in cui sei.
+function cardHTML(card, lane) {
+  const on = (i) => card.rows.includes(Math.floor(i / 3)) && (card.shape === 'wide' || i % 3 === lane);
   const body = card.shape === 'none' ? `<span class="glyph">${GLYPH[card.id] ?? '★'}</span>`
     : `<span class="icon">${[...Array(9)].map((_, i) => `<i class="${on(i) ? 'on' : ''}"></i>`).join('')}</span>`;
-  return `<span class="cost">${card.cost}</span>${body}<span class="name">${card.name}</span>
-    <span class="grid ${card.shape}">${GRID[card.shape].map((t) => `<span>${t}</span>`).join('')}</span><span class="timer"></span>`;
+  const aim = card.shape === 'lane' ? 'tua corsia' : card.shape === 'wide' ? '3 corsie' : '';
+  return `<span class="cost">${card.cost}</span>${body}<span class="name">${card.name}<small>${aim}</small></span>`;
 }
 function updateHud(now) {
-  const [me, rival] = match.runners, L = match.track.length;
-  ui.cancelled += expire(sel, me.hand.map((c) => c.uid), now).length;
+  const [me, rival] = match.runners, L = match.track.length, lane = Math.round(me.x);
   document.querySelectorAll('#hand .card').forEach((el, slot) => {
     const copy = me.hand[slot], card = CARDS[copy.card];
-    if (handShown[slot] !== copy.uid) {
-      el.className = `card ${card.family}${card.lethal ? ' lethal' : ''}${handShown[slot] ? ' flash' : ''}`;
-      el.innerHTML = cardHTML(card); handShown[slot] = copy.uid;
+    const key = copy.uid + (card.shape === 'lane' ? `:${lane}` : '');
+    if (handShown[slot] !== key) {
+      const fresh = !handShown[slot] || handShown[slot].split(':')[0] !== copy.uid;
+      el.className = `card ${card.family}${card.lethal ? ' lethal' : ''}${fresh && handShown[slot] ? ' flash' : ''}`;
+      el.innerHTML = cardHTML(card, lane); handShown[slot] = key;
     }
-    const on = isSelected(sel, slot, copy.uid, now);
-    el.classList.toggle('selected', on);
     el.classList.toggle('poor', me.mana + 1e-9 < card.cost);
-    if (!on && kb.slot === slot) kb.slot = null;
-    const cur = on && kb.slot === slot ? (card.shape === 'cell' ? kb.row * 3 + kb.col : card.shape === 'column' ? kb.col : card.shape === 'row' ? kb.row : 0) : -1;
-    el.querySelectorAll('.grid span').forEach((sp, i) => sp.classList.toggle('cur', i === cur));
-    if (on) el.querySelector('.timer').style.transform = `scaleX(${1 - (now - sel.slots[slot].at) / sel.window})`;
   });
   $('mana-fill').style.transform = `scaleX(${me.mana / match.cfg.manaMax})`;
   $('mana-num').textContent = Math.floor(me.mana + 1e-9);
@@ -284,7 +239,7 @@ function shade(hex, f) { const n = parseInt(hex.slice(1), 16); const c = (s) => 
 function box(X, w, y0, y1, d, len, color, alpha = 1) {
   if (d + len < 0.3) return;
   const dn = Math.max(d, 0.2), df = d + len;
-  ctx.globalAlpha = alpha;
+  const ga = ctx.globalAlpha; ctx.globalAlpha = ga * alpha;
   if (y0 > 0.05) { // sospeso: ombra a terra e due montanti
     quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 0, df), proj(X - w / 2, 0, df)], '#0008');
     for (const sx of [-1, 1]) { const a = proj(X + (sx * w) / 2, 0, dn), b = proj(X + (sx * w) / 2, y0, dn); ctx.strokeStyle = shade(color, 0.6); ctx.lineWidth = Math.max(1, a.k * 0.05); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
@@ -294,7 +249,7 @@ function box(X, w, y0, y1, d, len, color, alpha = 1) {
   const a = proj(X - w / 2, y1, dn), b = proj(X + w / 2, y0, dn);
   ctx.fillStyle = color; ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
   ctx.strokeStyle = shade(color, 0.55); ctx.lineWidth = Math.max(1, a.k * 0.03); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = ga;
 }
 function maskBoxes(mask, d, len, color, alpha) {
   for (let lane = 0; lane < 3; lane++) {
@@ -415,7 +370,16 @@ function render(now, dtReal) {
     if (tr.target !== 0) continue;
     const d = tr.s - s; if (!visible(d, tr.len)) continue;
     const active = match.t >= tr.activeAt;
-    items.push({ d: d - 0.01, draw: () => maskBoxes(tr.mask, d, tr.len, tr.lethal ? '#f43f5e' : '#e879f9', active ? 0.95 : 0.3 + 0.2 * Math.sin(now * 25)) });
+    items.push({ d: d - 0.01, draw: () => {
+      ctx.globalAlpha = active ? 1 : 0.35 + 0.2 * Math.sin(now * 25);
+      const glow = tr.lethal ? '#f43f5e' : '#e879f9';
+      for (let l = 0; l < 3; l++) {
+        if (tr.lane !== null && tr.lane !== l) continue;
+        quad([proj(laneX(l) - LANE_W / 2, 0, Math.max(d - 1, 0.2)), proj(laneX(l) + LANE_W / 2, 0, Math.max(d - 1, 0.2)), proj(laneX(l) + LANE_W / 2, 0, d + tr.len + 1), proj(laneX(l) - LANE_W / 2, 0, d + tr.len + 1)], glow + '66');
+        drawEnv({ kind: tr.kind, lane: l, len: tr.len }, d);
+      }
+      ctx.globalAlpha = 1;
+    } });
   }
   for (const rp of track.ramps) {
     const d = rp.s - s; if (!visible(d, rp.len)) continue;
@@ -503,7 +467,8 @@ function frame(ms) {
 }
 
 rivalDeck = randomDeck();
+$('ver').textContent = DEFAULT_CONFIG.version.replace('runner-', 'versione ');
 drawDeckScreen();
 resize();
 requestAnimationFrame(frame);
-window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), cardTap, get ui() { return ui; } };
+window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, get ui() { return ui; } };
