@@ -209,6 +209,7 @@ function start() {
 function begin() {
   ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
   acc = 0; fx.flash = 0; fx.bolts = [];
+  resize(); // la visuale dipende dalla versione
   for (const v of VIEWS) { Object.assign(v.cam, newCam()); Object.assign(v.pose, newPose()); v.rot = 0; }
   app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''} mode-${gm.id}`;
   // Moris: una sola icona fissa in basso, quella della carta che il doppio tocco userebbe
@@ -420,7 +421,8 @@ function onEvents(events, now) {
 }
 
 // ───────── Disegno della strada ─────────
-const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, CAM_BACK = 9, FAR = 190, SEG = 4, GROUND_HALF = 70;
+let CAM_BACK = 9; // metri fra la visuale e il corridore: 9 nella Classica, meno nella Moris (visuale bassa)
+const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, FAR = 190, SEG = 4, GROUND_HALF = 70;
 const BAND = [[1.0, 2.3], [0.45, 1.0], [0, 0.45]]; // riga 0 Salto, 1 Corsa, 2 Scivolata: altezze in metri
 const ENV_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8' };
 // Due visuali della stessa gara: la mia (0) e quella del rivale (1), disegnata in piccolo con lo stesso codice.
@@ -433,13 +435,16 @@ function makeView(w, h, widthFrac, feetFrac, h0) {
   const k0 = (w * widthFrac) / (2 * ROAD_HALF), feet = h * feetFrac, horizon = h * h0;
   return { k0, F: k0 * CAM_BACK, feet, horizon, h0, camH: (feet - horizon) / k0, camX: 0, camY: 0 };
 }
+const LOW_VIEW = { back: 5, width: 1.5, feet: 0.86, horizon: 0.5 };
 function resize() {
   const dpr = Math.min(devicePixelRatio || 1, 2), w = app.clientWidth, h = app.clientHeight;
   road.width = w * dpr; road.height = h * dpr; mainCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   app.style.setProperty('--u', `${w / 100}px`);
   const b = rv.getBoundingClientRect();
   rv.width = Math.max(1, b.width * dpr); rv.height = Math.max(1, b.height * dpr); rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  Object.assign(VIEWS[0], { ctx: mainCtx, W: w, H: h, view: makeView(w, h, 0.82, 0.69, 0.25) });
+  // Moris: visuale bassa e ravvicinata, quasi in prima persona (poco sopra la testa del corridore, orizzonte a metà schermo)
+  CAM_BACK = picking() ? LOW_VIEW.back : 9;
+  Object.assign(VIEWS[0], { ctx: mainCtx, W: w, H: h, view: picking() ? makeView(w, h, LOW_VIEW.width, LOW_VIEW.feet, LOW_VIEW.horizon) : makeView(w, h, 0.82, 0.69, 0.25) });
   Object.assign(VIEWS[1], { ctx: rctx, W: b.width, H: b.height, view: makeView(b.width, b.height, 0.78, 0.88, 0.3) });
   use(0);
 }
@@ -665,7 +670,8 @@ function render(now, dtReal, p = ME) {
   else if (nextFall) far = Math.min(far, nextFall.s - s);
   const fog = match.t < me.fogUntil ? clamp(Math.min(match.t - (me.fogUntil - CARDS.nebbia.duration), me.fogUntil - match.t) / 0.4, 0, 1) : 0;
   if (fog > 0) far = Math.min(far, CARDS.nebbia.dist + (FAR - CARDS.nebbia.dist) * (1 - fog));
-  const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
+  // nella visuale bassa il corridore è un po' trasparente: così non nasconde quello che ha davanti nella sua corsia
+  const items = [{ d: 0, draw: () => { if (picking() && p === ME) ctx.globalAlpha = 0.6; drawRunner(me, now, dtReal); ctx.globalAlpha = 1; } }];
   const zoneTurn = turn && !me.turned ? turn : null;
   // Moris: il rivale corre sulla stessa strada e lo si vede quando è a portata di sguardo, davanti o appena dietro.
   // È solo un'immagine: non ci si urta. Il corpo rosa lo distingue da me.
