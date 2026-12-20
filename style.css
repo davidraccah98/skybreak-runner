@@ -118,7 +118,7 @@ button.primary:disabled { opacity: .35; }
 .card[data-tip]:not([data-tip=""])::after { content: attr(data-tip); position: absolute; top: calc(var(--u) * 1.6); right: calc(var(--u) * 1.2); padding: calc(var(--u) * .4) calc(var(--u) * 1.2);
   border-radius: calc(var(--u) * 2); font-weight: 900; font-size: calc(var(--u) * 2.4); text-transform: uppercase; letter-spacing: .03em; background: #e2e8f0; color: #0f172a; }
 .card[data-tip="stringe"] { box-shadow: 0 0 0 2px #fde047, 0 0 calc(var(--u) * 5) #fde047aa; }
-.card[data-tip="stringe"]::after { background: #fde047; }
+.card[data-tip="stringe"]:not([data-tip=""])::after { background: #fde047; }
 .card[data-tip="chiude"] { box-shadow: 0 0 0 3px #f43f5e, 0 0 calc(var(--u) * 7) #f43f5e; animation: tip .5s ease-in-out infinite alternate; }
-.card[data-tip="chiude"]::after { background: #f43f5e; color: #fff; }
+.card[data-tip="chiude"]:not([data-tip=""])::after { background: #f43f5e; color: #fff; }
 @keyframes tip { to { transform: translateY(calc(var(--u) * -1.2)); } }
