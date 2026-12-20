@@ -2,6 +2,7 @@
 import {
   CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions, exportMatch,
+  createSession, sessionAdvance, sessionLocal, sessionConfirm, sessionDrop, sessionEvents, sessionView, matchOutcome,
 } from './core/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -25,6 +26,7 @@ let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
 let rivalDeck = [];
 let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
+let ME = 0, RV = 1; // chi sono io nella partita: contro l'automatico sempre 0, in rete lo dice il server
 const fx = { flash: 0, flashColor: '#f43f5e', toastT: 0, bolts: [] }; // bolts: i fulmini da mostrare per un istante
 
 // ───────── Schermata del mazzo ─────────
@@ -68,7 +70,7 @@ $('screen-deck').addEventListener('click', (e) => {
 });
 $('go').addEventListener('click', () => start());
 $('again').addEventListener('click', () => start());
-$('back').addEventListener('click', () => { rivalDeck = randomDeck(); show('deck'); drawDeckScreen(); });
+$('back').addEventListener('click', () => { netLeave(); rivalDeck = randomDeck(); show('deck'); drawDeckScreen(); });
 
 function show(p) {
   phase = p;
@@ -92,18 +94,92 @@ async function copyText(text, button) {
 $('copy-one').addEventListener('click', (e) => lastRecord && copyText(JSON.stringify(lastRecord), e.currentTarget));
 $('copy-all').addEventListener('click', (e) => copyText(JSON.stringify(savedRecords()), e.currentTarget));
 
+// ───────── Partita in rete ─────────
+// In rete viaggiano solo i comandi. Il server (apps/runner/src/rooms.ts) li ordina e dà l'esito ufficiale.
+const params = new URLSearchParams(location.search);
+const NET_URL = (() => {
+  const given = params.get('server');
+  if (given && /^wss?:\/\//.test(given)) return given;
+  if (location.hostname.endsWith('github.io')) return null; // il sito di prova è fatto solo di pagine: non ha un server
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+})();
+const LAG = clamp(Number(params.get('lag')) || 0, 0, 2000); // ritardo finto in ms (andata più ritorno), per provare una rete cattiva
+const net = { ws: null, room: '', on: false, ses: null, startAt: 0, offset: 0, rtt: 0, samples: [], delay: 8, result: null, left: false, overAt: 0, timer: 0 };
+const serverNow = () => performance.now() + net.offset;
+const netStatus = (text) => { $('net-status').textContent = text; };
+// il ritardo finto: ogni messaggio aspetta metà del ritardo (più o meno il 20%), senza sorpassare quello prima
+const lanes = { up: [], down: [] };
+function later(dir, fn) {
+  if (!LAG) return fn();
+  const q = lanes[dir], at = Math.max(q.length ? q[q.length - 1].at : 0, performance.now() + (LAG / 2) * (0.8 + 0.4 * Math.random()));
+  q.push({ at, fn });
+  setTimeout(() => { while (q.length && q[0].at <= performance.now() + 2) q.shift().fn(); }, at - performance.now() + 1);
+}
+function netSend(m) { const ws = net.ws; if (ws) later('up', () => ws.readyState === 1 && ws.send(JSON.stringify(m))); }
+function netOpen(then) {
+  if (net.ws && net.ws.readyState === 1) return then();
+  if (!NET_URL) return netStatus('La partita in rete ha bisogno di un server, e questo sito è fatto solo di pagine.');
+  netStatus('Mi collego…');
+  const ws = new WebSocket(NET_URL);
+  net.ws = ws; net.samples = [];
+  ws.onopen = () => {
+    const ping = () => netSend({ t: 'ping', c: performance.now() });
+    for (let i = 0; i < 5; i++) setTimeout(ping, i * 120);
+    clearInterval(net.timer); net.timer = setInterval(ping, 1000);
+    then();
+  };
+  ws.onmessage = (e) => later('down', () => { let m = null; try { m = JSON.parse(e.data); } catch {} if (m) netMessage(m); });
+  ws.onclose = () => {
+    clearInterval(net.timer);
+    if (net.ws !== ws) return;
+    net.ws = null; net.room = '';
+    netStatus('Collegamento chiuso.');
+    if (net.on && phase !== 'end' && phase !== 'deck') { net.left = true; toast('Collegamento perso', '#fb7185', 2000); }
+  };
+  ws.onerror = () => netStatus('Server non raggiungibile.');
+}
+function netMessage(m) {
+  if (m.t === 'pong') { // l'orologio del server: tengo la misura con il ritardo più breve fra le ultime
+    const rtt = performance.now() - m.c;
+    net.samples.push({ rtt, offset: m.now + rtt / 2 - performance.now() });
+    if (net.samples.length > 12) net.samples.shift();
+    const sorted = [...net.samples].sort((a, b) => a.rtt - b.rtt);
+    net.offset = sorted[0].offset; net.rtt = sorted[Math.floor(sorted.length / 2)].rtt;
+  } else if (m.t === 'room') { net.room = m.code; netStatus(`Stanza ${m.code}: dai questo codice all'altro giocatore. Aspetto che entri…`); }
+  else if (m.t === 'error') netStatus(m.msg);
+  else if (m.t === 'start') netStart(m);
+  else if (m.t === 'in' && net.on) sessionConfirm(net.ses, m);
+  else if (m.t === 'drop' && net.on) sessionDrop(net.ses, m.seq);
+  else if (m.t === 'result') net.result = m.outcome;
+  else if (m.t === 'left') { net.left = true; if (phase === 'end') $('again').disabled = true; else toast('Il rivale si è scollegato', '#fbbf24', 2000); }
+  else if (m.t === 'again' && phase === 'end') $('again').textContent = 'Il rivale vuole la rivincita: accetta';
+}
+function netStart(m) {
+  ME = m.you; RV = 1 - ME;
+  rivalDeck = m.decks[RV];
+  net.on = true; net.room = net.room || '?'; net.result = null; net.left = false; net.overAt = 0; net.startAt = m.startAt;
+  if (!net.samples.length) net.offset = m.now - performance.now(); // prima stima, se le misure non sono ancora arrivate
+  net.ses = createSession({ track: SAMPLE_TRACK, decks: m.decks, seed: m.seed, me: ME });
+  match = net.ses.state; bot = null;
+  begin();
+}
+function netAgain() { netSend({ t: 'again' }); $('again').textContent = 'Aspetto il rivale…'; $('again').disabled = true; }
+function netLeave() { if (net.room) netSend({ t: 'leave' }); net.room = ''; net.on = false; ME = 0; RV = 1; netStatus(''); }
+$('net-create').addEventListener('click', () => deck.length === 6 && netOpen(() => netSend({ t: 'create', deck, version: DEFAULT_CONFIG.version })));
+$('net-join').addEventListener('click', () => {
+  const code = $('net-code').value.trim().toUpperCase();
+  if (code.length !== 4) return netStatus('Il codice ha quattro lettere.');
+  if (deck.length === 6) netOpen(() => { net.room = code; netSend({ t: 'join', code, deck, version: DEFAULT_CONFIG.version }); });
+});
+
 // ───────── Avvio e fine gara ─────────
 function start() {
+  if (net.room) return netAgain();
   const seed = Math.floor(Math.random() * 1e6) + 1;
+  ME = 0; RV = 1; net.on = false;
   match = createMatch({ track: SAMPLE_TRACK, decks: [deck, rivalDeck], seed, config: { manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
-  ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
-  acc = 0; fx.flash = 0; fx.bolts = [];
-  for (const v of VIEWS) { Object.assign(v.cam, newCam()); Object.assign(v.pose, newPose()); v.rot = 0; }
-  app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
-  $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
-  handShown = [null, null, null];
-  show('count');
+  begin();
   let n = 3;
   $('count').textContent = n;
   const tick = () => {
@@ -113,11 +189,22 @@ function start() {
   };
   setTimeout(tick, 650);
 }
+// la parte comune a ogni partita, contro l'automatico o in rete
+function begin() {
+  ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
+  acc = 0; fx.flash = 0; fx.bolts = [];
+  for (const v of VIEWS) { Object.assign(v.cam, newCam()); Object.assign(v.pose, newPose()); v.rot = 0; }
+  app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
+  $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
+  handShown = [null, null, null];
+  $('rival-label').textContent = net.on ? 'RIVALE · IN RETE' : 'RIVALE';
+  show('count');
+}
 
 function finish() {
-  const [me, rival] = match.runners, w = match.winner;
+  const me = match.runners[ME], rival = match.runners[RV], w = match.winner;
   const f = (r) => (r.dead ? 'eliminato' : r.finished !== null ? `${r.finished.toFixed(2)} s` : `${Math.floor(r.s)} m`);
-  $('end-title').innerHTML = w === 0 ? 'Hai <span>vinto</span>' : w === 1 ? 'Hai perso' : 'Parità';
+  $('end-title').innerHTML = w === ME ? 'Hai <span>vinto</span>' : w === RV ? 'Hai perso' : 'Parità';
   $('end-sub').textContent = me.dead ? 'Eliminato da una carta letale.' : rival.dead ? 'Rivale eliminato da una carta letale.' : 'Primo al traguardo.';
   const lost = (r) => Math.round(r.stats.mHit + r.stats.mStreak);
   const rows = [
@@ -134,7 +221,16 @@ function finish() {
     ['Seme · versione', `${match.seed} · ${match.cfg.version}`],
   ];
   // il log della partita resta sul telefono (le ultime 30) e si può copiare per rileggerlo
-  lastRecord = exportMatch(match, { config: { manaRegen: opts.regen }, decks: [deck, rivalDeck], note: { when: new Date().toISOString(), bot: opts.bot, tempo: opts.tempo, layout: opts.layout, swipes: ui.swipes, refused: ui.refused } });
+  if (net.on) {
+    const same = net.result ? JSON.stringify(matchOutcome(match)) === JSON.stringify(net.result) : null;
+    rows.push(['Esito del server', same === null ? 'non arrivato' : same ? 'confermato' : 'diverso: vale il suo', same ? '' : 'bad'],
+      ['Ritardo di rete (andata e ritorno)', `${Math.round(net.rtt)} ms`],
+      ['Correzioni (numero · massima)', `${net.ses.rollbacks} · ${Math.round(net.ses.maxBack / 0.06)} ms`]);
+    if (net.left) rows.push(['Rivale', 'si è scollegato']);
+  }
+  $('again').textContent = 'Rivincita'; $('again').disabled = net.on && net.left;
+  const decks = ME === 0 ? [deck, rivalDeck] : [rivalDeck, deck];
+  lastRecord = exportMatch(match, { config: net.on ? {} : { manaRegen: opts.regen }, decks, note: { net: net.on ? { me: ME, rtt: Math.round(net.rtt), rollbacks: net.ses.rollbacks, maxBack: net.ses.maxBack, lag: LAG } : undefined, when: new Date().toISOString(), bot: opts.bot, tempo: opts.tempo, layout: opts.layout, swipes: ui.swipes, refused: ui.refused } });
   const all = savedRecords(); all.push(lastRecord);
   try { localStorage.setItem('runner-log', JSON.stringify(all.slice(-30))); } catch {}
   $('copy-one').textContent = 'Copia il log di questa partita';
@@ -144,7 +240,14 @@ function finish() {
 
 // ───────── Comandi di corsa: la zona in cui nasce il contatto decide la funzione ─────────
 const touches = new Map();
-function runAction(a) { if (phase !== 'race') return; ui.swipes++; act(match, 0, a); }
+// un mio comando: contro l'automatico vale e basta; in rete vale subito qui e parte verso il server
+function command(a) {
+  if (!net.on) return act(match, ME, a);
+  const { res, msg } = sessionLocal(net.ses, a);
+  netSend({ t: 'in', ...msg });
+  return res;
+}
+function runAction(a) { if (phase !== 'race') return; ui.swipes++; command(a); }
 road.addEventListener('pointerdown', (e) => { try { road.setPointerCapture(e.pointerId); } catch {} touches.set(e.pointerId, { x: e.clientX, y: e.clientY, fired: false }); });
 road.addEventListener('pointermove', (e) => {
   const t = touches.get(e.pointerId);
@@ -161,7 +264,7 @@ for (const ev of ['pointerup', 'pointercancel']) road.addEventListener(ev, (e) =
 const nowS = () => performance.now() / 1000;
 function playSlot(slot) {
   if (phase !== 'race') return;
-  const out = act(match, 0, { type: 'card', slot });
+  const out = command({ type: 'card', slot });
   if (out.ok) ui.plays++;
   else { ui.refused++; toast(out.reason, '#fbbf24'); }
 }
@@ -199,11 +302,11 @@ function cardHTML(card, lane) {
 // di caduta: 'chiude' = non resta nessun passaggio (solo lo Scudo lo salva); 'stringe' = gli toglie una corsia libera;
 // 'in corsia' = cade da sola nella corsia in cui sta correndo.
 function trapTip(card, lane) {
-  const cfg = match.cfg, rival = match.runners[1], S = rival.s + cfg.cruise * streakOf(match, rival) * card.lead, len = card.len ?? cfg.trapLen;
+  const cfg = match.cfg, rival = match.runners[RV], S = rival.s + cfg.cruise * streakOf(match, rival) * card.lead, len = card.len ?? cfg.trapLen;
   if (S >= match.track.length) return '';
   let env = 0;
   for (const o of match.track.obstacles) if (o.s < S + len + 8 && o.s + o.len > S - 8) env |= o.mask;
-  for (const tr of match.traps) if (tr.target === 1 && tr.s < S + len + 8 && tr.s + tr.len > S - 8) env |= tr.mask;
+  for (const tr of match.traps) if (tr.target === RV && tr.s < S + len + 8 && tr.s + tr.len > S - 8) env |= tr.mask;
   const tm = cardMask(card, lane), after = env | tm;
   const freeLanes = (mask) => [0, 1, 2].filter((l) => ((mask >> l) & 0b1001001) !== 0b1001001).length;
   if (after === 511) return 'chiude';
@@ -211,7 +314,7 @@ function trapTip(card, lane) {
   return '';
 }
 function updateHud(now) {
-  const [me, rival] = match.runners, L = match.track.length, lane = Math.round(me.x);
+  const me = match.runners[ME], rival = match.runners[RV], L = match.track.length, lane = Math.round(me.x);
   document.querySelectorAll('#hand .card').forEach((el, slot) => {
     const copy = me.hand[slot], card = CARDS[copy.card];
     const key = copy.uid + (card.shape === 'lane' ? `:${lane}` : '');
@@ -238,7 +341,7 @@ function updateHud(now) {
   const kmh = Math.round(speedOf(match, me) * 3.6), streak = Math.round((streakOf(match, me) - 1) * 100);
   $('status').innerHTML = `${match.t.toFixed(1)} s<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>
     <small>${kmh} km/h · slancio +${streak}%</small>
-    <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${now < ui.rivalNoteT ? ui.rivalNote : ''}</small>`;
+    <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${now < ui.rivalNoteT ? ui.rivalNote : ''}</small>${net.on ? `<small>rete ${Math.round(net.rtt)} ms${LAG ? ` (finto +${LAG})` : ''} · correzioni ${net.ses.rollbacks}${net.left ? ' · rivale scollegato' : ''}</small>` : ''}`;
   const hint = $('turn-hint');
   if (inTurnZone(match, me)) {
     const d = match.track.turns[me.turnIdx].dir;
@@ -251,20 +354,20 @@ function flash(color) { fx.flash = 1; fx.flashColor = color; }
 
 function onEvents(events, now) {
   for (const e of events) {
-    if (e.type === 'hit' && e.p === 0) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : e.what === 'placcatore' ? 'Placcato!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
-    else if (e.type === 'hit' && e.p === 1 && CARDS[e.what]) toast('Colpito!', '#e879f9');
-    else if (e.type === 'shield' && e.p === 0) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
-    else if (e.type === 'leap' && e.p === 0) toast('Giù!', '#7dd3fc');
+    if (e.type === 'hit' && e.p === ME) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : e.what === 'placcatore' ? 'Placcato!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
+    else if (e.type === 'hit' && e.p === RV && CARDS[e.what]) toast('Colpito!', '#e879f9');
+    else if (e.type === 'shield' && e.p === ME) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
+    else if (e.type === 'leap' && e.p === ME) toast('Giù!', '#7dd3fc');
     else if (e.type === 'zap') {
       fx.bolts.push({ p: e.p, lane: e.lane, until: now + 0.35 });
-      if (e.p === 0) { flash('#fde047'); if (e.hit && !e.shield) { toast('Stordito!', '#fde047', 900); navigator.vibrate?.(120); } }
+      if (e.p === ME) { flash('#fde047'); if (e.hit && !e.shield) { toast('Stordito!', '#fde047', 900); navigator.vibrate?.(120); } }
       else toast(e.shield ? 'Fulmine sullo Scudo' : e.hit ? 'Fulmine a segno!' : 'Fulmine a vuoto', e.hit && !e.shield ? '#fde047' : '#94a3b8');
     }
-    else if (e.type === 'snowlock' && e.p === 0) { toast(e.card === 'placcatore' ? 'Scansati!' : 'Spostati!', '#bae6fd', 500); navigator.vibrate?.(40); }
-    else if (e.type === 'snowmiss' && e.p === 1) toast(`${CARDS[e.card].name}: schivato`, '#94a3b8');
-    else if (e.type === 'turned') VIEWS[e.p].rot = -e.dir * 0.55;
-    else if (e.type === 'card' && e.p === 1) { ui.rivalNote = `Rivale: ${CARDS[e.card].name}`; ui.rivalNoteT = now + 1.6; if (CARDS[e.card].family === 'trap') navigator.vibrate?.(20); }
-    else if (e.type === 'dead') { toast(e.p === 0 ? 'Eliminato!' : 'Rivale eliminato!', e.p === 0 ? '#f43f5e' : '#5eead4', 1500); flash('#f43f5e'); }
+    else if (e.type === 'snowlock' && e.p === ME) { toast(e.card === 'placcatore' ? 'Scansati!' : 'Spostati!', '#bae6fd', 500); navigator.vibrate?.(40); }
+    else if (e.type === 'snowmiss' && e.p === RV) toast(`${CARDS[e.card].name}: schivato`, '#94a3b8');
+    else if (e.type === 'turned') VIEWS[e.p === ME ? 0 : 1].rot = -e.dir * 0.55;
+    else if (e.type === 'card' && e.p === RV) { ui.rivalNote = `Rivale: ${CARDS[e.card].name}`; ui.rivalNoteT = now + 1.6; if (CARDS[e.card].family === 'trap') navigator.vibrate?.(20); }
+    else if (e.type === 'dead') { toast(e.p === ME ? 'Eliminato!' : 'Rivale eliminato!', e.p === ME ? '#f43f5e' : '#5eead4', 1500); flash('#f43f5e'); }
     else if (e.type === 'over') endTimer = now + 1.3;
   }
 }
@@ -469,7 +572,7 @@ function drawSegment(m, a, b, s, turn) {
   }
 }
 
-function render(now, dtReal, p = 0) {
+function render(now, dtReal, p = ME) {
   const me = match.runners[p], s = me.s, track = match.track;
   terrain.s = s; terrain.h = heightAt(track, s); terrain.lat = latAt(track, s); terrain.head = headAt(track, s);
   // Caduta libera: stessa pista, altra prospettiva. Si guarda giù lungo la parete: il punto di fuga scende verso
@@ -589,7 +692,7 @@ function render(now, dtReal, p = 0) {
       ctx.fillStyle = '#bae6fd'; ctx.beginPath(); ctx.arc(b.x - br * 0.25, b.y - br * 0.25, br * 0.45, 0, 7); ctx.fill();
     }) });
   }
-  if (p === 1 && match.runners[0].hand.some((c) => CARDS[c.card].family === 'trap')) { // dove cadrebbe adesso la mia Barriera o il mio Portale
+  if (p === RV && match.runners[ME].hand.some((c) => CARDS[c.card].family === 'trap')) { // dove cadrebbe adesso la mia Barriera o il mio Portale
     const dM = match.cfg.cruise * streakOf(match, me) * 3;
     if (dM < far) items.push({ d: dM - 0.003, draw: () => lifted(levelAt(track, null, s + dM), () => quad([proj(-ROAD_HALF, 0, dM), proj(ROAD_HALF, 0, dM), proj(ROAD_HALF, 0, dM + 2.5), proj(-ROAD_HALF, 0, dM + 2.5)], '#e879f988')) });
   }
@@ -616,7 +719,7 @@ function render(now, dtReal, p = 0) {
     for (let i = 0; i < 10; i++) { const x = ((i * 97 + now * 900) % (W * 1.2)) - W * 0.1, y = (i * 53) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (x - W / 2) * 0.12, y + (y - view.horizon) * 0.12); ctx.stroke(); }
   }
   ctx.restore();
-  if (p === 0 && fx.flash > 0.02) { ctx.globalAlpha = fx.flash * 0.45; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; fx.flash *= Math.exp(-dtReal * 7); }
+  if (p === ME && fx.flash > 0.02) { ctx.globalAlpha = fx.flash * 0.45; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; fx.flash *= Math.exp(-dtReal * 7); }
 }
 
 // ───────── Ciclo ─────────
@@ -625,10 +728,20 @@ function frame(ms) {
   last = now;
   if (!view || W !== app.clientWidth || H !== app.clientHeight) resize();
   if (match) {
-    if (phase === 'race') {
+    if (net.on && phase === 'count') { // in rete il via lo dà l'orologio del server, uguale per i due
+      const left = (net.startAt - serverNow()) / 1000;
+      if (left > 0) $('count').textContent = Math.ceil(Math.min(3, left)); else { show('race'); toast('Via!', '#5eead4'); }
+    }
+    if (net.on && phase === 'race') {
+      net.delay = clamp(Math.ceil(net.rtt * 0.06) + 5, 6, 45); // di quanto mostro il rivale in ritardo: il tempo che i suoi comandi impiegano ad arrivare
+      sessionAdvance(net.ses, Math.floor((serverNow() - net.startAt) * 0.06));
+      onEvents(sessionEvents(net.ses, net.delay), now);
+      if (match.over && !net.overAt) net.overAt = now;
+      if (net.result || (net.overAt && now > net.overAt + 5)) finish();
+    } else if (phase === 'race') {
       acc += dtReal * opts.tempo;
       while (acc >= match.cfg.dt && !match.over) {
-        for (const a of botActions(match, 1, bot)) act(match, 1, a);
+        for (const a of botActions(match, RV, bot)) act(match, RV, a);
         step(match);
         acc -= match.cfg.dt;
       }
@@ -636,8 +749,13 @@ function frame(ms) {
       if (match.over && now >= endTimer) finish();
     }
     if (rv.width < 4 || !VIEWS[1].W) resize();
-    render(now, dtReal, 0);
-    use(1); render(now, dtReal, 1); use(0); // la visuale del rivale, in piccolo
+    render(now, dtReal, ME);
+    // la visuale del rivale, in piccolo. In rete la disegno com'era qualche istante fa: è il suo passato certo,
+    // non la previsione di dove sarebbe senza i comandi che devono ancora arrivare.
+    const live = match;
+    if (net.on) match = sessionView(net.ses, net.delay);
+    use(1); render(now, dtReal, RV); use(0);
+    match = live;
     updateHud(now);
   } else { ctx.fillStyle = '#0b1026'; ctx.fillRect(0, 0, W, H); }
   requestAnimationFrame(frame);
@@ -648,4 +766,4 @@ $('ver').textContent = DEFAULT_CONFIG.version.replace('runner-', 'versione ');
 drawDeckScreen();
 resize();
 requestAnimationFrame(frame);
-window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, bench: (n = 100) => { const t0 = performance.now(); for (let i = 0; i < n; i++) render(nowS(), 0); return (performance.now() - t0) / n; }, get ui() { return ui; } };
+window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, bench: (n = 100) => { const t0 = performance.now(); for (let i = 0; i < n; i++) render(nowS(), 0); return (performance.now() - t0) / n; }, get ui() { return ui; }, get net() { return net; } };

@@ -124,3 +124,11 @@ button.primary:disabled { opacity: .35; }
 @keyframes tip { to { transform: translateY(calc(var(--u) * -1.2)); } }
 
 .row b.small { font-weight: 600; font-size: .78em; text-align: right; opacity: .85; }
+
+#net button, #net input { font: inherit; font-size: calc(var(--u) * 4); color: inherit; padding: calc(var(--u) * 3); border-radius: calc(var(--u) * 4); border: 1px solid #ffffff44; background: #ffffff12; }
+#net-create { display: block; width: 100%; }
+#net .join { display: flex; gap: calc(var(--u) * 2); margin-top: calc(var(--u) * 2.5); }
+#net-code { flex: 1; min-width: 0; text-align: center; letter-spacing: .3em; text-transform: uppercase; font-weight: 800; }
+#net-status { margin-top: calc(var(--u) * 2.5); opacity: 1; color: #5eead4; min-height: 1.6em; }
+#end-stats b.bad { color: #fb7185; }
+button:disabled { opacity: .4; }

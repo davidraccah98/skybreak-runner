@@ -6,7 +6,7 @@ import { createMatch, act, step } from './sim.js';
 const CODE = { 'lane-1': 'L', lane1: 'R', jump: 'J', slide: 'S' };
 const encode = (a) => (a.type === 'card' ? String(a.slot) : a.type === 'lane' ? CODE[`lane${a.dir}`] : CODE[a.type]);
 const decode = (c) => (c === 'L' ? { type: 'lane', dir: -1 } : c === 'R' ? { type: 'lane', dir: 1 } : c === 'J' ? { type: 'jump' } : c === 'S' ? { type: 'slide' } : { type: 'card', slot: +c });
-const outcome = (state) => ({
+export const outcome = (state) => ({
   winner: state.winner, t: +state.t.toFixed(3),
   runners: state.runners.map((r) => ({ s: +r.s.toFixed(2), finished: r.finished === null ? null : +r.finished.toFixed(3), dead: r.dead, hits: r.stats.hits, cards: r.stats.cardsPlayed })),
 });
