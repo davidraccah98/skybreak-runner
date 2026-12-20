@@ -28,10 +28,14 @@ let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endT
 const fx = { flash: 0, flashColor: '#f43f5e', toastT: 0, bolts: [] }; // bolts: i fulmini da mostrare per un istante
 
 // ───────── Schermata del mazzo ─────────
+// Mazzo del rivale: sei carte tutte diverse, quasi tutte di quelle che hanno effetto su di te, in ordine a caso.
+// Quattro o cinque attacchi scelti a caso fra i sei, il resto fra Buff, Scatto e Scudo: ogni partita cambia.
 function randomDeck() {
-  const d = [];
-  for (let i = 0; i < 6; i++) d.push(CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)]);
-  return d.sort();
+  const mix = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const attacks = mix(CARD_IDS.filter((id) => !['boost', 'defense', 'dash'].includes(CARDS[id].family)));
+  const others = mix(CARD_IDS.filter((id) => ['boost', 'defense', 'dash'].includes(CARDS[id].family)));
+  const n = Math.random() < 0.5 ? 5 : 4;
+  return mix([...attacks.slice(0, n), ...others.slice(0, 6 - n)]);
 }
 function drawDeckScreen() {
   const n = (id) => deck.filter((c) => c === id).length;
