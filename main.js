@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, MODES, modeOf, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions, exportMatch,
   createSession, sessionAdvance, sessionLocal, sessionConfirm, sessionDrop, sessionEvents, sessionView, matchOutcome,
 } from './core/index.js';
@@ -12,6 +12,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ───────── Opzioni di prova ─────────
 const OPTIONS = [
+  { key: 'mode', label: 'Versione', values: [['classica', 'Classica'], ['moris', 'Moris']] },
   { key: 'layout', label: 'Disposizione carte', values: [['basso', 'Basso'], ['arco', 'Arco'], ['misto', 'Misto']] },
   { key: 'mirror', label: 'Speculare (mancini)', values: [[false, 'No'], [true, 'Sì']] },
   { key: 'tempo', label: 'Ritmo del gioco', values: [[1, '×1'], [1.25, '×1,25'], [1.5, '×1,5']] },
@@ -19,13 +20,15 @@ const OPTIONS = [
   { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
 ];
 const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
-const opts = { layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
+const opts = { mode: 'classica', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
 try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
 
 let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
 let rivalDeck = [];
 let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
+let gm = MODES.classica; // la versione della partita in corso: contro l'automatico la scelgo io, in rete chi crea la stanza
+const picking = () => !!gm.config.pickups; // versione Moris: carte raccolte sul percorso, niente mazzo né riquadro del rivale
 let ME = 0, RV = 1; // chi sono io nella partita: contro l'automatico sempre 0, in rete lo dice il server
 const fx = { flash: 0, flashColor: '#f43f5e', toastT: 0, bolts: [] }; // bolts: i fulmini da mostrare per un istante
 
@@ -52,7 +55,9 @@ function drawDeckScreen() {
   $('rival-deck').innerHTML = Object.entries(counts).map(([id, k]) => `<span>${CARDS[id].name}${k > 1 ? ` ×${k}` : ''}</span>`).join('');
   $('options').innerHTML = OPTIONS.map((o) => `<div class="opt"><span>${o.label}</span><span class="seg">${o.values.map(([v, l], i) =>
     `<button data-opt="${o.key}" data-i="${i}" class="${opts[o.key] === v ? 'on' : ''}">${l}</button>`).join('')}</span></div>`).join('');
-  $('go').disabled = deck.length !== 6;
+  const moris = opts.mode === 'moris';
+  $('deck-part').hidden = moris; $('moris-note').hidden = !moris;
+  $('go').disabled = !moris && deck.length !== 6;
 }
 $('screen-deck').addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -161,17 +166,20 @@ function netStart(m) {
   rivalDeck = m.decks[RV];
   net.on = true; net.room = net.room || '?'; net.result = null; net.left = false; net.overAt = 0; net.startAt = m.startAt;
   if (!net.samples.length) net.offset = m.now - performance.now(); // prima stima, se le misure non sono ancora arrivate
-  net.ses = createSession({ track: SAMPLE_TRACK, decks: m.decks, seed: m.seed, me: ME });
+  gm = modeOf(m.mode);
+  net.ses = createSession({ track: gm.track, config: gm.config, decks: m.decks, seed: m.seed, me: ME });
   match = net.ses.state; bot = null;
   begin();
 }
 function netAgain() { netSend({ t: 'again' }); $('again').textContent = 'Aspetto il rivale…'; $('again').disabled = true; }
 function netLeave() { if (net.room) netSend({ t: 'leave' }); net.room = ''; net.on = false; ME = 0; RV = 1; netStatus(''); }
-$('net-create').addEventListener('click', () => deck.length === 6 && netOpen(() => netSend({ t: 'create', deck, version: DEFAULT_CONFIG.version })));
+// nella versione Moris il mazzo non conta: se ne manda uno qualsiasi
+const netDeck = () => (deck.length === 6 ? deck : DEFAULT_DECK);
+$('net-create').addEventListener('click', () => (opts.mode === 'moris' || deck.length === 6) && netOpen(() => netSend({ t: 'create', mode: opts.mode, deck: netDeck(), version: DEFAULT_CONFIG.version })));
 $('net-join').addEventListener('click', () => {
   const code = $('net-code').value.trim().toUpperCase();
   if (code.length !== 4) return netStatus('Il codice ha quattro lettere.');
-  if (deck.length === 6) netOpen(() => { net.room = code; netSend({ t: 'join', code, deck, version: DEFAULT_CONFIG.version }); });
+  netOpen(() => { net.room = code; netSend({ t: 'join', code, deck: netDeck(), version: DEFAULT_CONFIG.version }); });
 });
 
 // ───────── Avvio e fine gara ─────────
@@ -179,7 +187,8 @@ function start() {
   if (net.room) return netAgain();
   const seed = Math.floor(Math.random() * 1e6) + 1;
   ME = 0; RV = 1; net.on = false;
-  match = createMatch({ track: SAMPLE_TRACK, decks: [deck, rivalDeck], seed, config: { manaRegen: opts.regen } });
+  gm = modeOf(opts.mode);
+  match = createMatch({ track: gm.track, decks: [netDeck(), rivalDeck], seed, config: { ...gm.config, manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
   begin();
   let n = 3;
@@ -196,8 +205,8 @@ function begin() {
   ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
   acc = 0; fx.flash = 0; fx.bolts = [];
   for (const v of VIEWS) { Object.assign(v.cam, newCam()); Object.assign(v.pose, newPose()); v.rot = 0; }
-  app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
-  $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
+  app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''} mode-${gm.id}`;
+  $('hand').innerHTML = match.runners[ME].hand.map((_, s) => `<button class="${picking() ? 'card item' : 'card'}" data-slot="${s}"></button>`).join('');
   handShown = [null, null, null];
   $('rival-label').textContent = net.on ? 'RIVALE · IN RETE' : 'RIVALE';
   show('count');
@@ -216,8 +225,9 @@ function finish() {
     ['— di cui slancio azzerato', `${Math.round(me.stats.mStreak)} · ${Math.round(rival.stats.mStreak)}`],
     ['Metri guadagnati con il Buff', `${Math.round(me.stats.mBoost)} · ${Math.round(rival.stats.mBoost)}`],
     ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
-    ['Mana speso (tu · rivale)', `${me.stats.manaSpent} · ${rival.stats.manaSpent}`],
-    ['Mazzo rivale', rivalDeck.map((c) => CARDS[c].name).join(', '), 'small'],
+    ...(picking() ? [['Carte raccolte (tu · rivale)', `${me.got.length} · ${rival.got.length} su ${match.track.pickups.length}`]]
+      : [['Mana speso (tu · rivale)', `${me.stats.manaSpent} · ${rival.stats.manaSpent}`], ['Mazzo rivale', rivalDeck.map((c) => CARDS[c].name).join(', '), 'small']]),
+    ['Versione del gioco', gm.name],
     ['Carte rifiutate', ui.refused],
     ['Swipe di corsa', ui.swipes],
     ['Seme · versione', `${match.seed} · ${match.cfg.version}`],
@@ -231,8 +241,8 @@ function finish() {
     if (net.left) rows.push(['Rivale', 'si è scollegato']);
   }
   $('again').textContent = 'Rivincita'; $('again').disabled = net.on && net.left;
-  const decks = ME === 0 ? [deck, rivalDeck] : [rivalDeck, deck];
-  lastRecord = exportMatch(match, { config: net.on ? {} : { manaRegen: opts.regen }, decks, note: { net: net.on ? { me: ME, rtt: Math.round(net.rtt), rollbacks: net.ses.rollbacks, maxBack: net.ses.maxBack, lag: LAG } : undefined, when: new Date().toISOString(), bot: opts.bot, tempo: opts.tempo, layout: opts.layout, swipes: ui.swipes, refused: ui.refused } });
+  const decks = ME === 0 ? [netDeck(), rivalDeck] : [rivalDeck, netDeck()];
+  lastRecord = exportMatch(match, { config: net.on ? gm.config : { ...gm.config, manaRegen: opts.regen }, decks, note: { mode: gm.id, net: net.on ? { me: ME, rtt: Math.round(net.rtt), rollbacks: net.ses.rollbacks, maxBack: net.ses.maxBack, lag: LAG } : undefined, when: new Date().toISOString(), bot: opts.bot, tempo: opts.tempo, layout: opts.layout, swipes: ui.swipes, refused: ui.refused } });
   const all = savedRecords(); all.push(lastRecord);
   try { localStorage.setItem('runner-log', JSON.stringify(all.slice(-30))); } catch {}
   $('copy-one').textContent = 'Copia il log di questa partita';
@@ -283,7 +293,7 @@ addEventListener('keydown', (e) => {
   else if (k === 'arrowright' || k === 'd') runAction({ type: 'lane', dir: 1 });
   else if (k === 'arrowup' || k === 'w' || k === ' ') runAction({ type: 'jump' });
   else if (k === 'arrowdown' || k === 's') runAction({ type: 'slide' });
-  else if ('123'.includes(k) && k.length === 1) playSlot(+k - 1);
+  else if ('123'.includes(k) && k.length === 1 && +k <= match?.runners[ME].hand.length) playSlot(+k - 1);
   else return;
   e.preventDefault();
 });
@@ -291,7 +301,7 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ───────── Mano e HUD ─────────
 let handShown = [null, null, null];
-const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', placcatore: '🏃', zap: '🌩' };
+const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', placcatore: '🏃', zap: '🌩', barriera: '🚧', portale: '🚪' };
 // L'icona di una carta a corsia mostra dal vivo dove cadrebbe: la colonna accesa è la corsia in cui sei.
 function cardHTML(card, lane) {
   const on = (i) => card.rows?.includes(Math.floor(i / 3)) && (card.shape === 'wide' || i % 3 === lane);
@@ -318,7 +328,13 @@ function trapTip(card, lane) {
 function updateHud(now) {
   const me = match.runners[ME], rival = match.runners[RV], L = match.track.length, lane = Math.round(me.x);
   document.querySelectorAll('#hand .card').forEach((el, slot) => {
-    const copy = me.hand[slot], card = CARDS[copy.card];
+    const copy = me.hand[slot];
+    if (picking()) { // una carta raccolta: un bottone piccolo in un angolo, che c'è solo finché la tengo
+      const key = copy ? copy.uid : '';
+      if (handShown[slot] !== key) { el.className = `card item${copy ? ` ${CARDS[copy.card].family} flash` : ' empty'}`; el.innerHTML = copy ? `<span class="glyph">${GLYPH[copy.card]}</span><span class="name">${CARDS[copy.card].name}</span>` : ''; handShown[slot] = key; }
+      return;
+    }
+    const card = CARDS[copy.card];
     const key = copy.uid + (card.shape === 'lane' ? `:${lane}` : '');
     if (handShown[slot] !== key) {
       const fresh = !handShown[slot] || handShown[slot].split(':')[0] !== copy.uid;
@@ -360,6 +376,8 @@ function onEvents(events, now) {
     else if (e.type === 'hit' && e.p === RV && CARDS[e.what]) toast('Colpito!', '#e879f9');
     else if (e.type === 'shield' && e.p === ME) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
     else if (e.type === 'leap' && e.p === ME) toast('Giù!', '#7dd3fc');
+    else if (e.type === 'pickup' && e.p === ME) { toast(CARDS[e.card].name, '#a7f3d0', 600); navigator.vibrate?.(25); }
+    else if (e.type === 'pickfull' && e.p === ME) toast('Mani piene', '#94a3b8', 500);
     else if (e.type === 'zap') {
       fx.bolts.push({ p: e.p, lane: e.lane, until: now + 0.35 });
       if (e.p === ME) { flash('#fde047'); if (e.hit && !e.shield) { toast('Stordito!', '#fde047', 900); navigator.vibrate?.(120); } }
@@ -656,6 +674,16 @@ function render(now, dtReal, p = ME) {
     const c = proj(0, 1.3, cut); ctx.fillStyle = '#422006'; ctx.font = `900 ${c.k * 1.8}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(turn.dir > 0 ? '»»' : '««', c.x, c.y);
   } });
+  if (picking()) for (const k of track.pickups) { // le carte da raccogliere: un disco sospeso sulla corsia, con il simbolo della carta
+    const d = k.s - s; if (!visible(d, 1) || me.got.includes(k.id)) continue;
+    items.push({ d, draw: () => lifted(levelAt(track, k.lane, k.s), () => {
+      const X = laneX(k.lane), g0 = proj(X, 0, d), c = proj(X, 0.95 + 0.12 * Math.sin(now * 5 + k.s), d), rr = c.k * 0.52;
+      ctx.fillStyle = '#34d39955'; ctx.beginPath(); ctx.ellipse(g0.x, g0.y, c.k * 0.6, c.k * 0.2, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#052e2b'; ctx.strokeStyle = '#6ee7b7'; ctx.lineWidth = Math.max(1.5, c.k * 0.08);
+      ctx.beginPath(); ctx.arc(c.x, c.y, rr, 0, 7); ctx.fill(); ctx.stroke();
+      if (rr > 5) { ctx.font = `${rr * 1.15}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(GLYPH[k.card], c.x, c.y + rr * 0.06); }
+    }) });
+  }
   const fd = track.length - s;
   if (visible(fd, 2)) items.push({ d: fd - 0.002, draw: () => lifted(levelAt(track, null, track.length), () => {
     for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) {
@@ -754,10 +782,12 @@ function frame(ms) {
     render(now, dtReal, ME);
     // la visuale del rivale, in piccolo. In rete la disegno com'era qualche istante fa: è il suo passato certo,
     // non la previsione di dove sarebbe senza i comandi che devono ancora arrivare.
-    const live = match;
-    if (net.on) match = sessionView(net.ses, net.delay);
-    use(1); render(now, dtReal, RV); use(0);
-    match = live;
+    if (!picking()) {
+      const live = match;
+      if (net.on) match = sessionView(net.ses, net.delay);
+      use(1); render(now, dtReal, RV); use(0);
+      match = live;
+    }
     updateHud(now);
   } else { ctx.fillStyle = '#0b1026'; ctx.fillRect(0, 0, W, H); }
   requestAnimationFrame(frame);

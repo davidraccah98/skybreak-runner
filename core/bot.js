@@ -38,6 +38,15 @@ export function botActions(state, p, bot) {
     for (const tr of state.traps) if (tr.target === p && tr.s + tr.len > r.s && tr.s - r.s < look) hazards.push(tr);
     hazards.sort((a, b) => a.s - b.s);
     const first = hazards[0];
+    // la prossima carta da raccogliere, se ho posto e la sua corsia si raggiunge da qui (Moris)
+    let want = null;
+    if (cfg.pickups && !zone && !dodging && r.hand.includes(null)) {
+      want = track.pickups.find((q) => q.s > r.s + 1 && q.s - r.s < v * 1.5 && !r.got.includes(q.id)) ?? null;
+      if (want && want.lane !== r.lane && levelAt(track, r.lane + Math.sign(want.lane - r.lane), r.s) > r.y + cfg.climb) want = null;
+      if (want && !bot.seen.has(want.id)) bot.seen.set(want.id, rnd(bot) < bot.err * 0.5 ? 'miss' : 'see');
+      if (want && bot.seen.get(want.id) !== 'see') want = null;
+    }
+    const toward = (lane) => { if (lane !== r.lane) out.push({ type: 'lane', dir: Math.sign(lane - r.lane) }); };
     if (first) {
       if (!bot.seen.has(first.id)) bot.seen.set(first.id, rnd(bot) < bot.err ? 'miss' : 'see');
       if (bot.seen.get(first.id) === 'see') {
@@ -48,15 +57,18 @@ export function botActions(state, p, bot) {
           if (mask & (1 << (row * 3 + lane))) continue;
           if (zone && lane !== r.lane) continue;
           if (lane !== r.lane && levelAt(track, lane, r.s) > r.y + cfg.climb) continue; // corsia più alta: da qui non si prende
-          const cost = Math.abs(lane - r.lane) + (row === 1 ? 0 : 0.6);
+          const cost = Math.abs(lane - r.lane) + (row === 1 ? 0 : 0.6) - (want && want.lane === lane && want.s < first.s + first.len ? 1.5 : 0);
           if (!best || cost < best.cost) best = { lane, row, cost };
         }
         const dist = first.s - r.s, air = airborne(state, r);
         if (!best) {
-          const slot = r.hand.findIndex((c) => c.card === 'scudo');
-          if (slot >= 0 && r.mana >= CARDS.scudo.cost && state.t >= r.shieldUntil && dist < v * 1.2) out.push({ type: 'card', slot });
+          const slot = r.hand.findIndex((c) => c?.card === 'scudo');
+          if (slot >= 0 && (cfg.pickups || r.mana >= CARDS.scudo.cost) && state.t >= r.shieldUntil && dist < v * 1.2) out.push({ type: 'card', slot });
         } else {
-          if (best.lane !== r.lane && !dodging) out.push({ type: 'lane', dir: Math.sign(best.lane - r.lane) });
+          // se la carta viene abbastanza prima dell'ostacolo, prima la prendo e poi mi sposto
+          const detour = want && want.lane !== best.lane && first.s - want.s > v * 0.5;
+          if (detour) toward(want.lane);
+          else if (best.lane !== r.lane && !dodging) out.push({ type: 'lane', dir: Math.sign(best.lane - r.lane) });
           if (best.row === 0 && !air && dist <= v * 0.15 + 0.3) out.push({ type: 'jump' });
           if (best.row === 2 && dist <= v * 0.12 + 0.3) {
             if (air) { if (!r.fastFall) out.push({ type: 'slide' }); }
@@ -64,7 +76,7 @@ export function botActions(state, p, bot) {
           }
         }
       }
-    }
+    } else if (want) toward(want.lane); // strada libera: va a prenderla
   }
 
   if (bot.cards && state.t >= bot.nextCardT) {
@@ -72,8 +84,9 @@ export function botActions(state, p, bot) {
     const keep = rnd(bot) * 3; // un po' di Mana tenuto da parte
     const options = [];
     r.hand.forEach((c, slot) => {
+      if (!c) return;
       const card = CARDS[c.card];
-      if (card.family === 'defense' || r.mana < card.cost + keep) return;
+      if (card.family === 'defense' || (!cfg.pickups && r.mana < card.cost + keep)) return;
       if (card.family === 'trap' && rival.s + cfg.cruise * 2.5 * card.lead >= track.length) return;
       options.push({ slot, card });
     });

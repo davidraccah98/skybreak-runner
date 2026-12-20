@@ -1,5 +1,5 @@
-const CACHE = 'runner-202612201500';
-const FILES = ["./","index.html","style.css","main.js","manifest.webmanifest","icon-192.png","icon-512.png","icon.svg","core/bot.js","core/cards.js","core/config.js","core/index.js","core/net.js","core/record.js","core/sim.js","core/track.js"];
+const CACHE = 'runner-202612201835';
+const FILES = ["./","index.html","style.css","main.js","manifest.webmanifest","icon-192.png","icon-512.png","icon.svg","core/bot.js","core/cards.js","core/config.js","core/index.js","core/modes.js","core/net.js","core/record.js","core/sim.js","core/track.js"];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {

@@ -132,3 +132,11 @@ button.primary:disabled { opacity: .35; }
 #net-status { margin-top: calc(var(--u) * 2.5); opacity: 1; color: #5eead4; min-height: 1.6em; }
 #end-stats b.bad { color: #fb7185; }
 button:disabled { opacity: .4; }
+
+/* Versione Moris: niente carte grandi, niente Mana, niente riquadro del rivale. Le carte raccolte sono due bottoni piccoli in un angolo. */
+.mode-moris #rival-box, .mode-moris #mana { display: none; }
+#hand .card.item { width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: 50%; right: calc(var(--u) * 3); left: auto; top: auto; bottom: calc(var(--u) * 5); background: #0f172acc; }
+#hand .card.item[data-slot="1"] { bottom: calc(var(--u) * 23); }
+#hand .card.item.empty { visibility: hidden; }
+#hand .card.item .glyph { inset: 0 0 18% 0; font-size: calc(var(--u) * 7.5); }
+#hand .card.item .name { bottom: calc(var(--u) * 1.6); font-size: calc(var(--u) * 1.7); font-weight: 700; padding: 0 12%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

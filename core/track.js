@@ -12,7 +12,7 @@ export const KIND_MASK = {
 
 // scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
 export function buildTrack({ id, name, length, items, scale = 1 }) {
-  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [], falls = [], zones = [], curves = [];
+  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [], falls = [], zones = [], curves = [], pickups = [];
   length *= scale;
   for (const raw of items) {
     const it = { ...raw, s: raw.s * scale };
@@ -23,6 +23,7 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
     else if (it.kind === 'fall') falls.push({ s: it.s, len: it.len * scale });
     else if (it.kind === 'strip') for (const lane of it.lanes) zones.push({ s: it.s, len: it.len * scale, lane, mult: it.mult });
     else if (it.kind === 'step') for (const lane of it.lanes) steps.push({ s: it.s, len: it.len * scale, lane, level: it.level });
+    else if (it.kind === 'pickup') pickups.push({ id: `k${pickups.length}`, s: it.s, lane: it.lane, card: it.card });
     else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
       obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? (it.kind === 'wall' ? 6 : 1.5), kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
@@ -31,7 +32,7 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
   obstacles.sort((a, b) => a.s - b.s);
   turns.sort((a, b) => a.s - b.s);
   slopes.sort((a, b) => a.s - b.s);
-  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, falls, zones, curves, heights: [0], heads: [0], lats: [0] };
+  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, falls, zones, curves, pickups, heights: [0], heads: [0], lats: [0] };
   // Quota del terreno, un campione al metro (la pendenza è dolce: basta il metodo dei trapezi).
   for (let i = 1; i <= Math.ceil(length) + 1; i++) track.heights.push(track.heights[i - 1] + (gradeAt(track, i - 1) + gradeAt(track, i)) / 2);
   // Curve: solo disegno. heads = direzione della strada (radianti), lats = spostamento laterale, un campione al metro.
@@ -115,11 +116,7 @@ export function checkTrack(track, cfg) {
 // Le distanze fra gli ostacoli crescono lungo la pista, perché chi non urta va sempre più forte.
 // Regola: niente ostacoli subito dopo un dosso o un atterraggio (il punto cieco sorprende, non punisce).
 const FAST = 1.3, SLOW = 0.7;
-export const SAMPLE_TRACK = buildTrack({
-  id: 'campione-2',
-  name: 'Pista campione',
-  length: 2400,
-  items: [
+const SAMPLE_ITEMS = [
     // curve: solo prospettiva
     { s: 280, kind: 'curve', len: 150, bend: 0.0035 },
     { s: 610, kind: 'curve', len: 140, bend: -0.004 }, // la salita gira a sinistra
@@ -188,5 +185,34 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 2200, kind: 'wall', lanes: [1] },
     { s: 2295, kind: 'wall', lanes: [0, 1] },
     { s: 2345, kind: 'low', lanes: [0, 1, 2] },
+];
+export const SAMPLE_TRACK = buildTrack({ id: 'campione-2', name: 'Pista campione', length: 2400, items: SAMPLE_ITEMS });
+
+// Pista della versione Moris: la stessa strada con circa il 40% di ostacoli in meno, e le carte da raccogliere.
+// Ogni carta è in un punto in cui prenderla costa qualcosa (una corsia lenta, un ostacolo subito dopo, un rialzo
+// su cui bisogna essere saliti), ma si può sempre prendere senza urtare.
+const MORIS_REMOVED = new Set([95, 170, 235, 360, 470, 655, 985, 1050, 1420, 1565, 1865, 1950, 2062, 2140, 2295]);
+const OBSTACLE_KINDS = new Set(['low', 'high', 'wall']);
+export const MORIS_TRACK = buildTrack({
+  id: 'moris-1', name: 'Pista Moris', length: 2400,
+  items: [
+    ...SAMPLE_ITEMS.filter((it) => !(OBSTACLE_KINDS.has(it.kind) && MORIS_REMOVED.has(it.s))),
+    { s: 110, kind: 'pickup', lane: 1, card: 'palla' }, // la prima è facile: serve a capire come funziona
+    { s: 290, kind: 'pickup', lane: 0, card: 'zap' }, // sulla striscia veloce, con la barriera da saltare subito dopo
+    { s: 455, kind: 'pickup', lane: 0, card: 'scudo' }, // nel terreno lento
+    { s: 505, kind: 'pickup', lane: 2, card: 'buff' },
+    { s: 690, kind: 'pickup', lane: 0, card: 'placcatore' }, // in salita, con il portale subito dopo
+    { s: 862, kind: 'pickup', lane: 0, card: 'nebbia' }, // sul rialzo: bisogna averlo imboccato dallo scivolo
+    { s: 872, kind: 'pickup', lane: 2, card: 'scatto' }, // nella corsia ribassata, prima del portale
+    { s: 1000, kind: 'pickup', lane: 1, card: 'barriera' },
+    { s: 1062, kind: 'pickup', lane: 2, card: 'portale' }, // a destra, ma il muro dopo lascia libera solo la sinistra
+    { s: 1287, kind: 'pickup', lane: 1, card: 'palla' }, // in caduta libera, fra i due muri
+    { s: 1435, kind: 'pickup', lane: 0, card: 'zap' }, // davanti al muro di sinistra
+    { s: 1605, kind: 'pickup', lane: 1, card: 'buff' }, // in discesa, a tutta velocità
+    { s: 1800, kind: 'pickup', lane: 1, card: 'placcatore' }, // sul rialzo centrale: scivolo o salto alto
+    { s: 1868, kind: 'pickup', lane: 2, card: 'scudo' }, // sotto, a destra, davanti al portale
+    { s: 2052, kind: 'pickup', lane: 2, card: 'nebbia' }, // nel terreno lento
+    { s: 2182, kind: 'pickup', lane: 1, card: 'barriera' }, // al centro, con il muro subito dopo
+    { s: 2320, kind: 'pickup', lane: 2, card: 'scatto' },
   ],
 });

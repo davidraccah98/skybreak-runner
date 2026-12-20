@@ -30,7 +30,8 @@ function makeRunner(id, deck, seed, cfg, deal) {
     // persi sotto Zavorra, guadagnati con lo Scatto. Velocità senza urti né carte − persi + guadagnati = velocità reale.
     stats: { hits: 0, turnsMissed: 0, cardsPlayed: 0, manaSpent: 0, shieldsUsed: 0, mStreak: 0, mHit: 0, mPenalty: 0, mBoost: 0 },
   };
-  if (deal) { r.hand = deal.hand.map((uid) => copies.find((c) => c.uid === uid)); r.reserve = deal.reserve.map((uid) => copies.find((c) => c.uid === uid)); }
+  if (cfg.pickups) { r.hand = Array(cfg.pickupSlots).fill(null); r.got = []; } // si parte a mani vuote
+  else if (deal) { r.hand = deal.hand.map((uid) => copies.find((c) => c.uid === uid)); r.reserve = deal.reserve.map((uid) => copies.find((c) => c.uid === uid)); }
   else {
     // Mano iniziale casuale: tre copie senza reinserimento, nessuna sostituzione.
     for (let i = copies.length - 1; i > 0; i--) { const j = Math.floor(rnd(r) * (i + 1)); [copies[i], copies[j]] = [copies[j], copies[i]]; }
@@ -140,7 +141,7 @@ function playCard(state, p, slot) {
   const copy = r.hand[slot];
   if (!copy) return { ok: false, reason: 'spazio vuoto' };
   const card = CARDS[copy.card];
-  if (r.mana + EPS < card.cost) return { ok: false, reason: 'Mana insufficiente' };
+  if (!cfg.pickups && r.mana + EPS < card.cost) return { ok: false, reason: 'Mana insufficiente' };
   const lane = Math.round(r.x); // la mira: la corsia in cui si trova chi gioca la carta
 
   if (card.family === 'trap') {
@@ -161,7 +162,13 @@ function playCard(state, p, slot) {
     emit(state, 'zap', 1 - p, { lane: zapLane, hit, shield });
   }
 
-  r.mana -= card.cost; r.stats.cardsPlayed++; r.stats.manaSpent += card.cost;
+  r.stats.cardsPlayed++;
+  if (cfg.pickups) { // una carta raccolta si usa una volta sola
+    r.hand[slot] = null;
+    emit(state, 'card', p, { card: card.id, uid: copy.uid, slot, lane });
+    return { ok: true, card: card.id };
+  }
+  r.mana -= card.cost; r.stats.manaSpent += card.cost;
   // Pesca: una delle tre copie in riserva entra nello spazio liberato, poi la copia giocata va in riserva.
   const i = Math.floor(rnd(r) * r.reserve.length);
   r.hand[slot] = r.reserve[i];
@@ -228,6 +235,16 @@ function stepRunner(state, p) {
   // a terra si segue il piano (scivoli); se il piano scende di netto si resta in aria e si cade
   const g2 = groundOf(state, r);
   if (r.y < g2 || (grounded && g2 >= r.y - 0.35)) r.y = g2;
+
+  // Carte sul percorso: le prende chi attraversa quel punto nella loro corsia, a qualsiasi altezza, se ha uno spazio
+  // libero. PROVA: ognuno ha le sue (quella che prendo io resta lì per il rivale), così chi è dietro non resta senza.
+  if (cfg.pickups) for (const k of track.pickups) {
+    if (prevS >= k.s || r.s < k.s || Math.round(r.x) !== k.lane || r.got.includes(k.id)) continue;
+    const slot = r.hand.indexOf(null);
+    if (slot < 0) { emit(state, 'pickfull', p, { card: k.card }); continue; }
+    r.hand[slot] = { uid: k.id, card: k.card }; r.got.push(k.id);
+    emit(state, 'pickup', p, { card: k.card, slot });
+  }
 
   for (const ramp of track.ramps) {
     if (prevS < ramp.s && r.s >= ramp.s && Math.round(r.x) === ramp.lane && grounded) {
