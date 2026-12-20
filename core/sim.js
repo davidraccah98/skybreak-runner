@@ -153,7 +153,7 @@ function playCard(state, p, slot) {
   else if (card.family === 'defense') r.shieldUntil = state.t + card.duration; // PROVA: una seconda copia rinnova la durata
   else if (card.family === 'dash') { r.s += card.dist; r.clearS = r.s; } // PROVA: attraversa ciò che c'è in quei metri
   else if (card.family === 'fog') rival.fogUntil = state.t + card.duration;
-  else if (card.family === 'snow') state.strikes.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, castAt: state.t, lockAt: state.t + card.follow, hitAt: state.t + card.follow + card.fall, lane: null });
+  else if (card.family === 'snow') state.strikes.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, castAt: state.t, lockAt: state.t + card.follow, hitAt: state.t + card.follow + card.fall, lane: null, jumpable: !!card.jumpable });
   else if (card.family === 'zap') {
     const zapLane = Math.floor(rnd(r) * 3), hit = Math.round(rival.x) === zapLane, shield = hit && state.t < rival.shieldUntil;
     if (shield) { rival.shieldUntil = -1; rival.stats.shieldsUsed++; }
@@ -286,10 +286,11 @@ export function step(state) {
   // Palle di neve: seguono il bersaglio, poi si fissano sulla sua corsia e cadono. Chi è ancora lì viene colpito.
   for (const k of state.strikes) {
     const r = state.runners[k.target];
-    if (k.lane === null && state.t >= k.lockAt) { k.lane = Math.round(r.x); emit(state, 'snowlock', k.target, { lane: k.lane }); }
+    if (k.lane === null && state.t >= k.lockAt) { k.lane = Math.round(r.x); emit(state, 'snowlock', k.target, { lane: k.lane, card: k.card }); }
     if (state.t < k.hitAt) continue;
     k.done = true;
-    if (r.dead || r.finished !== null || Math.round(r.x) !== k.lane) { emit(state, 'snowmiss', k.target); continue; }
+    const over = k.jumpable && r.y - groundOf(state, r) > state.cfg.airThreshold; // il Placcatore si salta
+    if (r.dead || r.finished !== null || Math.round(r.x) !== k.lane || over) { emit(state, 'snowmiss', k.target, { card: k.card }); continue; }
     if (state.t < r.shieldUntil) { r.shieldUntil = -1; r.stats.shieldsUsed++; emit(state, 'shield', k.target, { lethal: false }); }
     else ordinaryHit(state, r, k.target, r.s - state.cfg.hit.skip, k.card);
   }

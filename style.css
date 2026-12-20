@@ -12,10 +12,10 @@ body { display: flex; justify-content: center; }
 #progress i { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 0 99px 99px 0; }
 #p-me { background: #5eead4; z-index: 1; opacity: .9; }
 #p-rival { background: #fb7185; opacity: .75; }
-#rival-box { position: absolute; top: calc(var(--u) * 3.5); left: calc(var(--u) * 2.5); width: calc(var(--u) * 27); border-radius: calc(var(--u) * 2.5);
+#rival-box { position: absolute; top: calc(var(--u) * 3.5); left: calc(var(--u) * 2.5); width: calc(var(--u) * 38); overflow: hidden; border-radius: calc(var(--u) * 2.5);
   background: #070b1ccc; border: 1px solid #ffffff33; overflow: hidden; }
 .mirror #rival-box { left: auto; right: calc(var(--u) * 2.5); }
-#rival { display: block; width: 100%; aspect-ratio: 27 / 44; }
+#rival { display: block; width: 100%; aspect-ratio: 38 / 52; }
 #rival-label { position: absolute; top: 2px; left: 0; right: 0; text-align: center; font-size: calc(var(--u) * 2.3); letter-spacing: .15em; color: #fda4af; font-weight: 700; }
 #status { position: absolute; top: calc(var(--u) * 3.5); right: calc(var(--u) * 3); text-align: right; font-size: calc(var(--u) * 3.2); font-weight: 700;
   text-shadow: 0 1px 3px #000; line-height: 1.5; }

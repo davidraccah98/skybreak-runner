@@ -12,13 +12,14 @@ export const KIND_MASK = {
 
 // scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
 export function buildTrack({ id, name, length, items, scale = 1 }) {
-  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [], falls = [], zones = [];
+  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [], falls = [], zones = [], curves = [];
   length *= scale;
   for (const raw of items) {
     const it = { ...raw, s: raw.s * scale };
     if (it.kind === 'turn') turns.push({ s: it.s, dir: it.dir });
     else if (it.kind === 'slope') slopes.push({ s: it.s, len: it.len * scale, grade: it.grade });
     else if (it.kind === 'cliff') cliffs.push({ s: it.s, drop: it.drop });
+    else if (it.kind === 'curve') curves.push({ s: it.s, len: it.len * scale, bend: it.bend });
     else if (it.kind === 'fall') falls.push({ s: it.s, len: it.len * scale });
     else if (it.kind === 'strip') for (const lane of it.lanes) zones.push({ s: it.s, len: it.len * scale, lane, mult: it.mult });
     else if (it.kind === 'step') for (const lane of it.lanes) steps.push({ s: it.s, len: it.len * scale, lane, level: it.level });
@@ -30,9 +31,14 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
   obstacles.sort((a, b) => a.s - b.s);
   turns.sort((a, b) => a.s - b.s);
   slopes.sort((a, b) => a.s - b.s);
-  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, falls, zones, heights: [0] };
+  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, falls, zones, curves, heights: [0], heads: [0], lats: [0] };
   // Quota del terreno, un campione al metro (la pendenza è dolce: basta il metodo dei trapezi).
   for (let i = 1; i <= Math.ceil(length) + 1; i++) track.heights.push(track.heights[i - 1] + (gradeAt(track, i - 1) + gradeAt(track, i)) / 2);
+  // Curve: solo disegno. heads = direzione della strada (radianti), lats = spostamento laterale, un campione al metro.
+  for (let i = 1; i <= Math.ceil(length) + 200; i++) {
+    track.heads.push(track.heads[i - 1] + (bendAt(track, i - 1) + bendAt(track, i)) / 2);
+    track.lats.push(track.lats[i - 1] + (track.heads[i - 1] + track.heads[i]) / 2);
+  }
   return track;
 }
 
@@ -49,6 +55,20 @@ export function fallAt(track, s) {
   return null;
 }
 
+// Curve: la strada piega (bend = curvatura in radianti al metro, positiva a destra). Non cambiano le regole: cambiano
+// solo la prospettiva e quanto si vede. Da non confondere con la svolta, che è un angolo e chiede due swipe.
+export function bendAt(track, s) {
+  for (const c of track.curves) {
+    if (s <= c.s || s >= c.s + c.len) continue;
+    const e = Math.min(25, c.len / 3);
+    return c.bend * Math.min(1, (s - c.s) / e, (c.s + c.len - s) / e);
+  }
+  return 0;
+}
+const sample = (arr, s) => { const x = Math.max(0, Math.min(arr.length - 1, s)), i = Math.min(arr.length - 2, Math.floor(x)); return arr[i] + (arr[i + 1] - arr[i]) * (x - i); };
+export const headAt = (track, s) => sample(track.heads, s);
+export const latAt = (track, s) => sample(track.lats, s);
+
 // Pendenza nel punto s: positiva in salita, negativa in discesa. Entra ed esce in modo graduale (dossi arrotondati).
 export function gradeAt(track, s) {
   for (const sl of track.slopes) {
@@ -62,14 +82,14 @@ export function gradeAt(track, s) {
 // corsia per un tratto: dove il piano sale c'è sempre uno scivolo lungo STEP_RAMP, dove scende c'è un salto netto.
 // Quindi una corsia rialzata si imbocca dallo scivolo e finisce con un salto giù; una corsia ribassata comincia
 // con un salto giù e finisce con uno scivolo. Il livello è in metri rispetto alla strada (pendenze escluse).
-export const STEP_H = 1.2, STEP_RAMP = 8;
+export const STEP_UP = 3.2, STEP_DOWN = 1.2, STEP_RAMP = 16; // un rialzo è alto come un vagone: ci si sale solo dallo scivolo o con un salto alto
 // lane = null: solo i dirupi (il terreno fuori dalla strada).
 export function levelAt(track, lane, s) {
   let y = 0;
   for (const c of track.cliffs) if (s >= c.s) y -= c.drop;
   if (lane !== null) for (const st of track.steps) {
     if (st.lane !== lane || s < st.s || s >= st.s + st.len) continue;
-    y += st.level > 0 ? STEP_H * st.level * Math.min(1, (s - st.s) / STEP_RAMP) : STEP_H * st.level * Math.min(1, (st.s + st.len - s) / STEP_RAMP);
+    y += st.level > 0 ? STEP_UP * st.level * Math.min(1, (s - st.s) / STEP_RAMP) : STEP_DOWN * st.level * Math.min(1, (st.s + st.len - s) / STEP_RAMP);
   }
   return y;
 }
@@ -84,7 +104,7 @@ export function checkTrack(track, cfg) {
   const problems = [];
   for (const t of track.turns) {
     for (const o of track.obstacles) {
-      if (o.s + o.len > t.s - cfg.turn.zone && o.s < t.s + 2) problems.push(`ostacolo ${o.id} nella zona della curva al metro ${t.s}`);
+      if (o.s + o.len > t.s - cfg.turn.zone && o.s < t.s + 40) problems.push(`ostacolo ${o.id} nella zona della curva al metro ${t.s}`);
     }
   }
   for (const o of track.obstacles) if (o.s < 30 || o.s + o.len > track.length - 5) problems.push(`ostacolo ${o.id} troppo vicino a partenza o arrivo`);
@@ -100,7 +120,13 @@ export const SAMPLE_TRACK = buildTrack({
   name: 'Pista campione',
   length: 2400,
   items: [
-    // ── 1. Riscaldamento (0-560): i tre ostacoli, il "salta e giù", la prima striscia veloce, il primo terreno lento
+    // curve: solo prospettiva
+    { s: 280, kind: 'curve', len: 150, bend: 0.0035 },
+    { s: 610, kind: 'curve', len: 140, bend: -0.004 }, // la salita gira a sinistra
+    { s: 1510, kind: 'curve', len: 160, bend: 0.004 }, // la discesa gira a destra
+    { s: 2250, kind: 'curve', len: 130, bend: -0.0035 },
+
+    // ── 1. Riscaldamento (0-540): i tre ostacoli, il "salta e giù", la prima striscia veloce, il primo terreno lento
     { s: 60, kind: 'low', lanes: [1] },
     { s: 95, kind: 'wall', lanes: [0] },
     { s: 130, kind: 'high', lanes: [1] },
@@ -114,27 +140,25 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 405, kind: 'high', lanes: [1] },
     { s: 440, kind: 'strip', len: 60, lanes: [0, 1], mult: SLOW }, // terreno lento a sinistra e al centro...
     { s: 470, kind: 'low', lanes: [2] }, // ...la destra è pulita ma ha una barriera
-    { s: 530, kind: 'low', lanes: [0, 1, 2] },
+    { s: 525, kind: 'low', lanes: [0, 1, 2] },
+    { s: 590, kind: 'turn', dir: 1 }, // svolta a destra: due swipe fra il metro 540 e il 590
 
-    // ── 2. Salita e livelli (600-1160)
+    // ── 2. Salita e livelli (600-1120)
     { s: 600, kind: 'slope', len: 160, grade: 0.3 },
     { s: 655, kind: 'wall', lanes: [1] },
     { s: 705, kind: 'high', lanes: [0, 2] },
     // dopo il dosso (760) niente fino a 830; poi sinistra rialzata con striscia veloce, destra ribassata, muro al centro
-    { s: 820, kind: 'step', len: 90, lanes: [0], level: 1 },
-    { s: 820, kind: 'step', len: 90, lanes: [2], level: -1 },
-    { s: 832, kind: 'strip', len: 70, lanes: [0], mult: FAST },
-    { s: 862, kind: 'wall', lanes: [1] },
-    { s: 874, kind: 'low', lanes: [0] },
-    { s: 874, kind: 'high', lanes: [2] },
-    { s: 950, kind: 'low', lanes: [0, 1, 2] }, // salta e giù
-    { s: 975, kind: 'high', lanes: [0, 1, 2] },
-    // centro rialzato con striscia veloce; ai lati terreno lento
-    { s: 1020, kind: 'step', len: 80, lanes: [1], level: 1 },
-    { s: 1030, kind: 'strip', len: 65, lanes: [1], mult: FAST },
-    { s: 1030, kind: 'strip', len: 65, lanes: [0, 2], mult: SLOW },
-    { s: 1068, kind: 'low', lanes: [1] },
-    { s: 1130, kind: 'wall', lanes: [0, 1] },
+    { s: 820, kind: 'step', len: 100, lanes: [0], level: 1 },
+    { s: 820, kind: 'step', len: 100, lanes: [2], level: -1 },
+    { s: 840, kind: 'strip', len: 75, lanes: [0], mult: FAST },
+    { s: 866, kind: 'wall', lanes: [1] },
+    { s: 880, kind: 'low', lanes: [0] },
+    { s: 880, kind: 'high', lanes: [2] },
+    { s: 960, kind: 'low', lanes: [0, 1, 2] }, // salta e giù
+    { s: 985, kind: 'high', lanes: [0, 1, 2] },
+    { s: 1050, kind: 'wall', lanes: [0, 1] },
+    { s: 1100, kind: 'wall', lanes: [1, 2] },
+    { s: 1180, kind: 'turn', dir: -1 }, // svolta a sinistra, poi il bordo
 
     // ── 3. Caduta libera (1200-1350): dal bordo ci si lancia, si precipita schivando, a terra si continua a correre
     { s: 1200, kind: 'fall', len: 150 },
@@ -147,18 +171,22 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 1500, kind: 'slope', len: 180, grade: -0.3 },
     { s: 1565, kind: 'wall', lanes: [1, 2] },
     { s: 1630, kind: 'low', lanes: [0, 1, 2] },
-    { s: 1720, kind: 'strip', len: 90, lanes: [1], mult: FAST }, // striscia veloce al centro, interrotta da un muro
-    { s: 1765, kind: 'wall', lanes: [1] },
-    { s: 1840, kind: 'high', lanes: [0, 1, 2] },
-    { s: 1900, kind: 'wall', lanes: [0, 2] },
-    { s: 1900, kind: 'low', lanes: [1] },
-    { s: 1955, kind: 'strip', len: 60, lanes: [1, 2], mult: SLOW },
-    { s: 1985, kind: 'high', lanes: [0] },
-    { s: 2050, kind: 'low', lanes: [0, 1, 2] }, // salta e giù, a tutta velocità
-    { s: 2090, kind: 'high', lanes: [0, 1, 2] },
-    { s: 2140, kind: 'slope', len: 80, grade: 0.3 }, // l'ultimo dosso
-    { s: 2178, kind: 'wall', lanes: [1] },
-    { s: 2275, kind: 'wall', lanes: [0, 1] },
-    { s: 2330, kind: 'low', lanes: [0, 1, 2] },
+    // centro rialzato con una lunga striscia veloce: ci si sale dallo scivolo, o dai lati con il salto alto (rampe)
+    { s: 1730, kind: 'step', len: 170, lanes: [1], level: 1 },
+    { s: 1750, kind: 'strip', len: 140, lanes: [1], mult: FAST },
+    { s: 1752, kind: 'ramp', lane: 0 }, { s: 1752, kind: 'ramp', lane: 2 },
+    { s: 1840, kind: 'low', lanes: [1] }, // sul rialzo
+    { s: 1865, kind: 'low', lanes: [0] }, { s: 1880, kind: 'high', lanes: [2] }, // sotto, ai lati: mai un muro, chi è sotto non può scansarsi verso il rialzo
+    { s: 1950, kind: 'high', lanes: [0, 1, 2] },
+    { s: 2005, kind: 'wall', lanes: [0, 2] },
+    { s: 2005, kind: 'low', lanes: [1] },
+    { s: 2040, kind: 'strip', len: 50, lanes: [1, 2], mult: SLOW },
+    { s: 2062, kind: 'high', lanes: [0] },
+    { s: 2105, kind: 'low', lanes: [0, 1, 2] }, // salta e giù, a tutta velocità
+    { s: 2140, kind: 'high', lanes: [0, 1, 2] },
+    { s: 2165, kind: 'slope', len: 80, grade: 0.3 }, // l'ultimo dosso
+    { s: 2200, kind: 'wall', lanes: [1] },
+    { s: 2295, kind: 'wall', lanes: [0, 1] },
+    { s: 2345, kind: 'low', lanes: [0, 1, 2] },
   ],
 });

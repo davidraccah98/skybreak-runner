@@ -2,7 +2,7 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.9',
+  version: 'runner-0.10',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
   cruise: 25, // velocità di crociera, m/s (90 km/h)
 
@@ -41,7 +41,7 @@ export const DEFAULT_CONFIG = {
   },
 
   turn: {
-    zone: 30, // metri riservati alla svolta prima della curva
+    zone: 50, // metri riservati alla svolta prima dell'angolo
     swipes: 2, // swipe verso la curva richiesti
   },
 

@@ -1,11 +1,12 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions, exportMatch,
 } from './core/index.js';
 
 const $ = (id) => document.getElementById(id);
-const app = $('app'), road = $('road'), ctx = road.getContext('2d'), rv = $('rival'), rctx = rv.getContext('2d');
+const app = $('app'), road = $('road'), mainCtx = road.getContext('2d'), rv = $('rival'), rctx = rv.getContext('2d');
+let ctx = mainCtx; // la tela su cui si sta disegnando: la mia visuale o, in piccolo, quella del rivale
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ───────── Opzioni di prova ─────────
@@ -24,7 +25,7 @@ let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
 let rivalDeck = [];
 let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
-const fx = { rot: 0, flash: 0, flashColor: '#f43f5e', toastT: 0, bolts: [] }; // bolts: i fulmini da mostrare per un istante
+const fx = { flash: 0, flashColor: '#f43f5e', toastT: 0, bolts: [] }; // bolts: i fulmini da mostrare per un istante
 
 // ───────── Schermata del mazzo ─────────
 function randomDeck() {
@@ -93,7 +94,8 @@ function start() {
   match = createMatch({ track: SAMPLE_TRACK, decks: [deck, rivalDeck], seed, config: { manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
   ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
-  acc = 0; fx.rot = 0; fx.flash = 0; fx.bolts = []; cam.fall = 0; cam.zoom = 1; cam.roll = 0;
+  acc = 0; fx.flash = 0; fx.bolts = [];
+  for (const v of VIEWS) { Object.assign(v.cam, newCam()); Object.assign(v.pose, newPose()); v.rot = 0; }
   app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
   $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
   handShown = [null, null, null];
@@ -180,7 +182,7 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ───────── Mano e HUD ─────────
 let handShown = [null, null, null];
-const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', zap: '🌩' };
+const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', placcatore: '🏃', zap: '🌩' };
 // L'icona di una carta a corsia mostra dal vivo dove cadrebbe: la colonna accesa è la corsia in cui sei.
 function cardHTML(card, lane) {
   const on = (i) => card.rows?.includes(Math.floor(i / 3)) && (card.shape === 'wide' || i % 3 === lane);
@@ -245,7 +247,7 @@ function flash(color) { fx.flash = 1; fx.flashColor = color; }
 
 function onEvents(events, now) {
   for (const e of events) {
-    if (e.type === 'hit' && e.p === 0) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
+    if (e.type === 'hit' && e.p === 0) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : e.what === 'placcatore' ? 'Placcato!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
     else if (e.type === 'hit' && e.p === 1 && CARDS[e.what]) toast('Colpito!', '#e879f9');
     else if (e.type === 'shield' && e.p === 0) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
     else if (e.type === 'leap' && e.p === 0) toast('Giù!', '#7dd3fc');
@@ -254,9 +256,9 @@ function onEvents(events, now) {
       if (e.p === 0) { flash('#fde047'); if (e.hit && !e.shield) { toast('Stordito!', '#fde047', 900); navigator.vibrate?.(120); } }
       else toast(e.shield ? 'Fulmine sullo Scudo' : e.hit ? 'Fulmine a segno!' : 'Fulmine a vuoto', e.hit && !e.shield ? '#fde047' : '#94a3b8');
     }
-    else if (e.type === 'snowlock' && e.p === 0) { toast('Spostati!', '#bae6fd', 600); navigator.vibrate?.(40); }
-    else if (e.type === 'snowmiss' && e.p === 1) toast('Palla schivata', '#94a3b8');
-    else if (e.type === 'turned' && e.p === 0) fx.rot = -e.dir * 0.55;
+    else if (e.type === 'snowlock' && e.p === 0) { toast(e.card === 'placcatore' ? 'Scansati!' : 'Spostati!', '#bae6fd', 500); navigator.vibrate?.(40); }
+    else if (e.type === 'snowmiss' && e.p === 1) toast(`${CARDS[e.card].name}: schivato`, '#94a3b8');
+    else if (e.type === 'turned') VIEWS[e.p].rot = -e.dir * 0.55;
     else if (e.type === 'card' && e.p === 1) { ui.rivalNote = `Rivale: ${CARDS[e.card].name}`; ui.rivalNoteT = now + 1.6; if (CARDS[e.card].family === 'trap') navigator.vibrate?.(20); }
     else if (e.type === 'dead') { toast(e.p === 0 ? 'Eliminato!' : 'Rivale eliminato!', e.p === 0 ? '#f43f5e' : '#5eead4', 1500); flash('#f43f5e'); }
     else if (e.type === 'over') endTimer = now + 1.3;
@@ -267,34 +269,43 @@ function onEvents(events, now) {
 const LANE_W = 1.3, ROAD_HALF = LANE_W * 1.5 + 0.2, CAM_BACK = 9, FAR = 190, SEG = 4, GROUND_HALF = 70;
 const BAND = [[1.0, 2.3], [0.45, 1.0], [0, 0.45]]; // riga 0 Salto, 1 Corsa, 2 Scivolata: altezze in metri
 const ENV_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8' };
-let W = 0, H = 0, view = null;
+// Due visuali della stessa gara: la mia (0) e quella del rivale (1), disegnata in piccolo con lo stesso codice.
+const newCam = () => ({ fall: 0, zoom: 1, roll: 0 });
+const newPose = () => ({ slide: 0, squash: 0, wasAir: false });
+const VIEWS = [0, 1].map(() => ({ ctx: null, W: 0, H: 0, view: null, cam: newCam(), pose: newPose(), rot: 0 }));
+let W = 0, H = 0, view = null, cam = VIEWS[0].cam, pose = VIEWS[0].pose, cur = VIEWS[0];
+function use(i) { cur = VIEWS[i]; ctx = cur.ctx; W = cur.W; H = cur.H; view = cur.view; cam = cur.cam; pose = cur.pose; }
+function makeView(w, h, widthFrac, feetFrac, h0) {
+  const k0 = (w * widthFrac) / (2 * ROAD_HALF), feet = h * feetFrac, horizon = h * h0;
+  return { k0, F: k0 * CAM_BACK, feet, horizon, h0, camH: (feet - horizon) / k0, camX: 0, camY: 0 };
+}
 function resize() {
-  const dpr = Math.min(devicePixelRatio || 1, 2);
-  W = app.clientWidth; H = app.clientHeight;
-  road.width = W * dpr; road.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  app.style.setProperty('--u', `${W / 100}px`);
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = app.clientWidth, h = app.clientHeight;
+  road.width = w * dpr; road.height = h * dpr; mainCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  app.style.setProperty('--u', `${w / 100}px`);
   const b = rv.getBoundingClientRect();
   rv.width = Math.max(1, b.width * dpr); rv.height = Math.max(1, b.height * dpr); rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const k0 = (W * 0.82) / (2 * ROAD_HALF), feet = H * 0.69, horizon = H * 0.25;
-  view = { k0, F: k0 * CAM_BACK, feet, horizon, camH: (feet - horizon) / k0, camX: 0, camY: 0 };
+  Object.assign(VIEWS[0], { ctx: mainCtx, W: w, H: h, view: makeView(w, h, 0.82, 0.69, 0.25) });
+  Object.assign(VIEWS[1], { ctx: rctx, W: b.width, H: b.height, view: makeView(b.width, b.height, 0.78, 0.88, 0.3) });
+  use(0);
 }
 addEventListener('resize', resize);
 const ease = (x) => { const f = Math.floor(x), t = x - f; return f + t * t * (3 - 2 * t); }; // cambio corsia morbido
 const laneX = (x) => (x - 1) * LANE_W;
-const pose = { slide: 0, squash: 0, wasAir: false };
 // Y è l'altezza sopra il terreno in quel punto. La visuale resta orizzontale: è la strada che sale e scende,
 // quindi un dosso nasconde ciò che sta oltre e una discesa non si vede finché non ci si affaccia.
-const terrain = { s: 0, h: 0 };
+const terrain = { s: 0, h: 0, lat: 0, head: 0 };
+// di quanto la strada si è spostata di lato a distanza d, vista da chi guarda lungo la strada nel punto in cui è
+const bendX = (d) => latAt(match.track, terrain.s + d) - terrain.lat - terrain.head * d;
 let fallK = 0; // 0 sulla strada, 1 in caduta libera
-// La visuale ha un suo moto: si china nella caduta, si allontana con la velocità, si inclina nei cambi di corsia.
-const cam = { fall: 0, zoom: 1, roll: 0 };
+// La visuale ha un suo moto (cam): si china nella caduta, si allontana con la velocità, si inclina nei cambi di corsia.
 const ground = (d) => heightAt(match.track, terrain.s + d) - terrain.h;
 // LIFT: il livello del piano su cui poggia ciò che si sta disegnando (gradini di corsia, dirupi).
 let LIFT = 0;
 const lifted = (y, fn) => { const o = LIFT; LIFT = y; fn(); LIFT = o; };
 function proj(X, Y, d) {
   const k = (view.F * cam.zoom) / Math.max(0.6, d + CAM_BACK);
-  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y - LIFT - ground(d)) * k, k };
+  return { x: W / 2 + (X + bendX(d) - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y - LIFT - ground(d)) * k, k };
 }
 function quad(pts, fill) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
 function shade(hex, f) { const n = parseInt(hex.slice(1), 16); const c = (s) => clamp(Math.round(((n >> s) & 255) * f), 0, 255); return `rgb(${c(16)},${c(8)},${c(0)})`; }
@@ -454,9 +465,9 @@ function drawSegment(m, a, b, s, turn) {
   }
 }
 
-function render(now, dtReal) {
-  const me = match.runners[0], s = me.s, track = match.track;
-  terrain.s = s; terrain.h = heightAt(track, s);
+function render(now, dtReal, p = 0) {
+  const me = match.runners[p], s = me.s, track = match.track;
+  terrain.s = s; terrain.h = heightAt(track, s); terrain.lat = latAt(track, s); terrain.head = headAt(track, s);
   // Caduta libera: stessa pista, altra prospettiva. Si guarda giù lungo la parete: il punto di fuga scende verso
   // il centro dello schermo. Entra in 15 metri, esce negli ultimi 30 (la visuale si rialza prima di toccare terra).
   const fz = fallAt(track, s), nextFall = track.falls.find((z) => z.s > s), fallLeft = fz ? fz.s + fz.len - s : 0;
@@ -466,19 +477,19 @@ function render(now, dtReal) {
   // più si va forte più la visuale si allontana; dopo un urto si stringe
   cam.zoom += (1 - 0.14 * clamp(speedOf(match, me) / match.cfg.cruise - 1, -0.4, 1.2) - cam.zoom) * Math.min(1, dtReal * 2.5);
   cam.roll += ((me.x - me.lane) * 0.05 - cam.roll) * Math.min(1, dtReal * 10); // si inclina verso la corsia in cui si va
-  view.horizon = H * (0.25 + 0.2 * fallK); view.camH = (view.feet - view.horizon) / (view.k0 * cam.zoom);
+  view.horizon = H * (view.h0 + 0.2 * fallK); view.camH = (view.feet - view.horizon) / (view.k0 * cam.zoom);
   view.camX += (laneX(ease(me.x)) * 0.72 - view.camX) * Math.min(1, dtReal * 9);
   const myGround = groundOf(match, me); // la visuale segue il piano su cui si corre e, un po', il salto
   // in un volo lungo (dirupo) scende insieme al corridore, senza lasciarlo uscire dall'inquadratura
   view.camY += (Math.max(myGround + (me.y - myGround) * 0.45, me.y - 3) - view.camY) * Math.min(1, dtReal * 8);
-  fx.rot *= Math.exp(-dtReal * 6);
+  cur.rot *= Math.exp(-dtReal * 6);
   ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
-  ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(fx.rot + cam.roll); ctx.translate(-W / 2, -view.feet);
+  ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(cur.rot + cam.roll); ctx.translate(-W / 2, -view.feet);
 
   const sky = ctx.createLinearGradient(0, -H * 0.2, 0, view.horizon);
   sky.addColorStop(0, '#0b1026'); sky.addColorStop(0.6, '#3730a3'); sky.addColorStop(1, '#f472b6');
   ctx.fillStyle = sky; ctx.fillRect(-W, -H, W * 3, H + view.horizon);
-  ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(W * 0.7, view.horizon - H * 0.03, W * 0.09, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(W * 0.7 - terrain.head * W * 0.9, view.horizon - H * 0.03, W * 0.09, 0, 7); ctx.fill(); // il sole si sposta quando la strada gira
   ctx.fillStyle = '#0a0f1f'; ctx.fillRect(-W, view.horizon, W * 3, H * 2);
   if (fallK > 0) { // sotto di sé: l'aria e, in fondo, il terreno che si avvicina
     ctx.globalAlpha = fallK;
@@ -508,7 +519,7 @@ function render(now, dtReal) {
   const visible = (d, len = 0) => d + len > 0.3 && d < far; // ciò che è alle spalle non si disegna
   for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => lifted(levelAt(track, o.lane, o.s + 0.01), () => drawEnv(o, d)) }); }
   for (const tr of match.traps) {
-    if (tr.target !== 0) continue;
+    if (tr.target !== p) continue;
     const d = tr.s - s; if (!visible(d, tr.len)) continue;
     const active = match.t >= tr.activeAt;
     items.push({ d: d - 0.01, draw: () => {
@@ -545,17 +556,38 @@ function render(now, dtReal) {
   }) });
   // palla di neve su di me: un bersaglio a terra che mi segue, poi si ferma su una corsia e la palla cade
   for (const k of match.strikes) {
-    if (k.target !== 0) continue;
+    if (k.target !== p) continue;
     const locked = k.lane !== null, X = laneX(locked ? k.lane : ease(me.x)), fallT = locked ? clamp((match.t - k.lockAt) / (k.hitAt - k.lockAt), 0, 1) : 0;
-    items.push({ d: 0.9, draw: () => lifted(levelAt(track, locked ? k.lane : Math.round(me.x), s), () => {
+    const lift = levelAt(track, locked ? k.lane : Math.round(me.x), s), tackle = CARDS[k.card].look === 'tackle';
+    const ring = () => {
       const c = proj(X, 0, 0.9), rr = c.k * (0.75 - 0.2 * fallT);
       ctx.strokeStyle = locked ? '#f43f5e' : '#bae6fd'; ctx.lineWidth = Math.max(2, c.k * 0.07); ctx.setLineDash(locked ? [] : [c.k * 0.2, c.k * 0.14]);
       ctx.beginPath(); ctx.ellipse(c.x, c.y, rr, rr * 0.36, 0, 0, 7); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = locked ? '#f43f5e33' : '#bae6fd22'; ctx.fill();
+    };
+    if (tackle) { // il Placcatore: una sagoma rossa che arriva di corsa lungo la corsia
+      const dT = clamp((k.hitAt - match.t) * 26, 0.8, 70);
+      items.push({ d: 0.9, draw: () => lifted(lift, ring) });
+      items.push({ d: dT, draw: () => lifted(levelAt(track, locked ? k.lane : Math.round(me.x), s + dT), () => {
+        const g0 = proj(X, 0, dT), kk = g0.k, ph = Math.sin(now * 22) * 0.2 * kk;
+        ctx.fillStyle = '#0008'; ctx.beginPath(); ctx.ellipse(g0.x, g0.y, kk * 0.45, kk * 0.12, 0, 0, 7); ctx.fill();
+        ctx.strokeStyle = '#7f1d1d'; ctx.lineWidth = 0.15 * kk; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(g0.x - 0.14 * kk, g0.y - 0.45 * kk); ctx.lineTo(g0.x - 0.14 * kk + ph, g0.y); ctx.moveTo(g0.x + 0.14 * kk, g0.y - 0.45 * kk); ctx.lineTo(g0.x + 0.14 * kk - ph, g0.y); ctx.stroke();
+        ctx.fillStyle = locked ? '#ef4444' : '#f87171'; ctx.beginPath(); ctx.roundRect(g0.x - 0.42 * kk, g0.y - 1.45 * kk, 0.84 * kk, 1.05 * kk, 0.16 * kk); ctx.fill();
+        ctx.fillStyle = '#1f2937'; ctx.beginPath(); ctx.arc(g0.x, g0.y - 1.62 * kk, 0.22 * kk, 0, 7); ctx.fill();
+      }) });
+      continue;
+    }
+    items.push({ d: 0.9, draw: () => lifted(lift, () => {
+      ring();
       const b = proj(X, 1 + 7 * (1 - fallT * fallT), 0.9), br = b.k * 0.5;
       ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(b.x, b.y, br, 0, 7); ctx.fill();
       ctx.fillStyle = '#bae6fd'; ctx.beginPath(); ctx.arc(b.x - br * 0.25, b.y - br * 0.25, br * 0.45, 0, 7); ctx.fill();
     }) });
+  }
+  if (p === 1 && match.runners[0].hand.some((c) => CARDS[c.card].family === 'trap')) { // dove cadrebbe adesso la mia Barriera o il mio Portale
+    const dM = match.cfg.cruise * streakOf(match, me) * 3;
+    if (dM < far) items.push({ d: dM - 0.003, draw: () => lifted(levelAt(track, null, s + dM), () => quad([proj(-ROAD_HALF, 0, dM), proj(ROAD_HALF, 0, dM), proj(ROAD_HALF, 0, dM + 2.5), proj(-ROAD_HALF, 0, dM + 2.5)], '#e879f988')) });
   }
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.draw();
@@ -566,7 +598,7 @@ function render(now, dtReal) {
   }
   fx.bolts = fx.bolts.filter((b) => now < b.until);
   for (const b of fx.bolts) { // fulmine: un istante, in una corsia
-    if (b.p !== 0) continue;
+    if (b.p !== p) continue;
     const g0 = proj(laneX(b.lane), groundOf(match, me), 0);
     ctx.strokeStyle = '#fef9c3'; ctx.lineWidth = Math.max(3, g0.k * 0.16); ctx.lineJoin = 'miter'; ctx.shadowColor = '#fde047'; ctx.shadowBlur = 18;
     ctx.beginPath(); ctx.moveTo(g0.x + g0.k * 0.5, -10);
@@ -580,53 +612,7 @@ function render(now, dtReal) {
     for (let i = 0; i < 10; i++) { const x = ((i * 97 + now * 900) % (W * 1.2)) - W * 0.1, y = (i * 53) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (x - W / 2) * 0.12, y + (y - view.horizon) * 0.12); ctx.stroke(); }
   }
   ctx.restore();
-  if (fx.flash > 0.02) { ctx.globalAlpha = fx.flash * 0.45; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; fx.flash *= Math.exp(-dtReal * 7); }
-}
-
-// ───────── Riquadro del rivale: vista tattica dall'alto più la casella 3×3 ─────────
-function renderRival() {
-  const w = rv.clientWidth, h = rv.clientHeight, r = match.runners[1], track = match.track;
-  rctx.clearRect(0, 0, w, h);
-  const top = w * 0.12, gridH = w * 0.42, stripH = h - top - gridH - 6, AHEAD = 75, BEHIND = 8;
-  const lw = (w - 12) / 3, x0 = 6, yOf = (d) => top + stripH * (1 - (d + BEHIND) / (AHEAD + BEHIND));
-  rctx.fillStyle = fallAt(track, r.s) ? '#4a4642' : '#1e293b'; rctx.fillRect(x0, top, lw * 3, stripH);
-  for (const z of track.zones) { // strisce veloci e terreno lento sul suo percorso
-    const d0 = Math.max(-BEHIND, z.s - r.s), d1 = Math.min(AHEAD, z.s + z.len - r.s);
-    if (d1 > d0) { rctx.fillStyle = z.mult > 1 ? '#0891b299' : '#854d0e99'; rctx.fillRect(x0 + lw * z.lane + 1, yOf(d1), lw - 2, yOf(d0) - yOf(d1)); }
-  }
-  rctx.strokeStyle = '#ffffff22'; rctx.lineWidth = 1;
-  for (let i = 1; i < 3; i++) { rctx.beginPath(); rctx.moveTo(x0 + lw * i, top); rctx.lineTo(x0 + lw * i, top + stripH); rctx.stroke(); }
-  const hGrid = (stripH / (AHEAD + BEHIND)) * 9;
-  const mini = (mask, d, color, alpha) => {
-    if (d < -BEHIND || d > AHEAD) return;
-    const y = yOf(d) - hGrid;
-    rctx.globalAlpha = alpha;
-    for (let c = 0; c < 9; c++) if (mask & (1 << c)) { rctx.fillStyle = color; rctx.fillRect(x0 + lw * (c % 3) + 1, y + (hGrid / 3) * Math.floor(c / 3), lw - 2, hGrid / 3 - 0.5); }
-    rctx.globalAlpha = 1;
-  };
-  for (const o of track.obstacles) mini(o.mask, o.s - r.s, ENV_COLOR[o.kind], 1);
-  for (const tr of match.traps) if (tr.target === 1) mini(tr.mask, tr.s - r.s, tr.lethal ? '#f43f5e' : '#e879f9', match.t >= tr.activeAt ? 1 : 0.5);
-  // dove cadrebbe adesso una tua Barriera o un tuo Portale
-  if (match.runners[0].hand.some((c) => CARDS[c.card].family === 'trap')) {
-    const d = match.cfg.cruise * streakOf(match, r) * 3;
-    if (d < AHEAD) { rctx.strokeStyle = '#e879f9'; rctx.lineWidth = 1.5; rctx.setLineDash([3, 2]); rctx.strokeRect(x0 + 1.5, yOf(d) - hGrid, lw * 3 - 3, hGrid); rctx.setLineDash([]); }
-  }
-  for (const k of match.strikes) if (k.target === 1) { // la tua palla di neve su di lui
-    const lx = x0 + lw * ((k.lane ?? r.x) + 0.5);
-    rctx.strokeStyle = k.lane === null ? '#bae6fd' : '#f43f5e'; rctx.lineWidth = 2; rctx.beginPath(); rctx.arc(lx, yOf(0), lw * 0.45, 0, 7); rctx.stroke();
-  }
-  for (const b of fx.bolts) if (b.p === 1) { rctx.fillStyle = '#fde047cc'; rctx.fillRect(x0 + lw * b.lane + 1, top, lw - 2, stripH); }
-  const turn = track.turns[r.turnIdx];
-  if (turn && turn.s - r.s < AHEAD) { const y = yOf(turn.s - r.s); rctx.fillStyle = '#fde047'; rctx.fillRect(x0, y - 2, lw * 3, 3); rctx.font = `900 ${lw * 0.6}px system-ui`; rctx.textAlign = 'center'; rctx.fillText(turn.dir > 0 ? '»' : '«', x0 + lw * 1.5, y - 4); }
-  if (track.length - r.s < AHEAD) { rctx.fillStyle = '#fff'; rctx.fillRect(x0, yOf(track.length - r.s) - 2, lw * 3, 3); }
-  rctx.fillStyle = isStunned(match, r) ? '#fff' : '#fb7185'; rctx.beginPath(); rctx.arc(x0 + lw * (r.x + 0.5), yOf(0), lw * 0.28, 0, 7); rctx.fill();
-  if (match.t < r.shieldUntil) { rctx.strokeStyle = '#60a5fa'; rctx.lineWidth = 2; rctx.beginPath(); rctx.arc(x0 + lw * (r.x + 0.5), yOf(0), lw * 0.42, 0, 7); rctx.stroke(); }
-  // la casella occupata: Salto in alto, Corsa al centro, Scivolata in basso
-  const cell = cellOf(match, r), gy = h - gridH - 2, ch = gridH / 3;
-  for (let c = 0; c < 9; c++) {
-    rctx.fillStyle = c === cell ? '#fb7185' : '#ffffff1a';
-    rctx.fillRect(x0 + lw * (c % 3) + 1, gy + ch * Math.floor(c / 3) + 1, lw - 2, ch - 2);
-  }
+  if (p === 0 && fx.flash > 0.02) { ctx.globalAlpha = fx.flash * 0.45; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; fx.flash *= Math.exp(-dtReal * 7); }
 }
 
 // ───────── Ciclo ─────────
@@ -645,8 +631,10 @@ function frame(ms) {
       onEvents(drainEvents(match), now);
       if (match.over && now >= endTimer) finish();
     }
-    if (rv.width < 4) resize();
-    render(now, dtReal); renderRival(); updateHud(now);
+    if (rv.width < 4 || !VIEWS[1].W) resize();
+    render(now, dtReal, 0);
+    use(1); render(now, dtReal, 1); use(0); // la visuale del rivale, in piccolo
+    updateHud(now);
   } else { ctx.fillStyle = '#0b1026'; ctx.fillRect(0, 0, W, H); }
   requestAnimationFrame(frame);
 }
