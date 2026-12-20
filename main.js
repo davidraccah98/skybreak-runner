@@ -529,24 +529,25 @@ function drawEnv(o, d) {
     ctx.fillStyle = '#ecfeff'; ctx.beginPath(); ctx.moveTo(a.x + fw * 0.3, a.y + fh * 0.2); ctx.lineTo(a.x + fw * 0.7, a.y + fh * 0.2); ctx.lineTo(a.x + fw * 0.5, a.y + fh * 0.62); ctx.fill();
   }
 }
-function drawRunner(r, now, dtReal) {
+// d: a che distanza da chi guarda (0 = sono io); tone: il colore del corpo
+function drawRunner(r, now, dtReal, d = 0, tone = '#5eead4') {
   const gnd = groundOf(match, r), air = airborne(match, r), sliding = !air && r.slideT > 0, stunned = isStunned(match, r);
   // pose interpolate: la scivolata entra ed esce morbida, l'atterraggio schiaccia un attimo il corpo
   pose.slide += ((sliding ? 1 : 0) - pose.slide) * Math.min(1, dtReal * 16);
   if (pose.wasAir && !air) pose.squash = 1;
   pose.wasAir = air; pose.squash *= Math.exp(-dtReal * 9);
-  const X = laneX(ease(r.x)), g = proj(X, gnd, 0), k = g.k, sh = 1 - clamp((r.y - gnd) / 2.4, 0, 0.6);
+  const X = laneX(ease(r.x)), g = proj(X, gnd, d), k = g.k, sh = 1 - clamp((r.y - gnd) / 2.4, 0, 0.6);
   ctx.fillStyle = '#0009'; ctx.beginPath(); ctx.ellipse(g.x, g.y, k * (0.38 + 0.25 * pose.slide) * sh, k * 0.1 * sh, 0, 0, 7); ctx.fill();
-  const color = stunned && Math.floor(now * 14) % 2 ? '#fb7185' : '#5eead4';
+  const color = stunned && Math.floor(now * 14) % 2 ? (d ? '#ffffff' : '#fb7185') : tone;
   const stretch = air ? 1 + clamp(Math.abs(r.vy) / 40, 0, 0.12) : 1 - 0.18 * pose.squash;
   const bw = (0.5 + 0.5 * pose.slide) * k / Math.sqrt(stretch), bh = (0.85 - 0.5 * pose.slide) * k * stretch;
   const legs = (air ? 0.12 : 0.3 * (1 - pose.slide)) * k * (1 - 0.3 * pose.squash);
-  const by = proj(X, r.y, 0).y, lean = (r.lane - r.x) * 0.3;
+  const by = proj(X, r.y, d).y, lean = (r.lane - r.x) * 0.3;
   if (fallK > 0.5) { // in caduta: visto dall'alto, braccia e gambe aperte; in "scivolata" si raccoglie
     const open = 1 - 0.6 * pose.slide, wob = Math.sin(now * 11) * 0.04 * k;
     ctx.save(); ctx.translate(g.x, by - 0.45 * k); ctx.rotate(lean);
     if (match.t < r.shieldUntil) { ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, 0.95 * k, 0, 7); ctx.stroke(); }
-    ctx.strokeStyle = shade('#5eead4', 0.65); ctx.lineWidth = 0.14 * k; ctx.lineCap = 'round'; ctx.beginPath();
+    ctx.strokeStyle = shade(tone, 0.65); ctx.lineWidth = 0.14 * k; ctx.lineCap = 'round'; ctx.beginPath();
     for (const sx of [-1, 1]) { ctx.moveTo(sx * 0.15 * k, -0.2 * k); ctx.lineTo(sx * 0.6 * k * open, -0.5 * k * open + wob * sx); ctx.moveTo(sx * 0.12 * k, 0.3 * k); ctx.lineTo(sx * 0.42 * k * open, 0.75 * k * open - wob * sx); }
     ctx.stroke();
     ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(-0.24 * k, -0.35 * k, 0.48 * k, 0.72 * k, 0.16 * k); ctx.fill();
@@ -558,7 +559,7 @@ function drawRunner(r, now, dtReal) {
   if (match.t < r.shieldUntil) { ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -0.65 * k, 0.95 * k, 0, 7); ctx.stroke(); ctx.fillStyle = '#60a5fa22'; ctx.fill(); }
   if (legs > 0.02 * k) {
     const ph = air ? 0.1 * k : Math.sin(r.s * 1.3) * 0.16 * k;
-    ctx.strokeStyle = shade('#5eead4', 0.6); ctx.lineWidth = 0.13 * k; ctx.lineCap = 'round';
+    ctx.strokeStyle = shade(tone, 0.6); ctx.lineWidth = 0.13 * k; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(-0.12 * k, -legs); ctx.lineTo(-0.12 * k + ph, 0); ctx.moveTo(0.12 * k, -legs); ctx.lineTo(0.12 * k - ph, 0); ctx.stroke();
   }
   const top = -(legs + bh);
@@ -666,6 +667,16 @@ function render(now, dtReal, p = ME) {
   if (fog > 0) far = Math.min(far, CARDS.nebbia.dist + (FAR - CARDS.nebbia.dist) * (1 - fog));
   const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
   const zoneTurn = turn && !me.turned ? turn : null;
+  // Moris: il rivale corre sulla stessa strada e lo si vede quando è a portata di sguardo, davanti o appena dietro.
+  // È solo un'immagine: non ci si urta. Il corpo rosa lo distingue da me.
+  if (picking() && p === ME) {
+    const rv2 = match.runners[RV], dR = rv2.s - s;
+    if (!rv2.dead && rv2.finished === null && dR > near + 0.6 && dR < far) items.push({ d: dR + 0.002, draw: () => {
+      const mine = pose; pose = VIEWS[1].pose;
+      drawRunner(rv2, now, dtReal, dR, '#f472b6');
+      pose = mine;
+    } });
+  }
   for (let m = Math.floor((s + near) / SEG) * SEG; m < s + far; m += SEG) {
     const a = Math.max(near, m - s), b = Math.min(far, m + SEG - s);
     if (b > a) items.push({ d: b - 0.001, draw: () => drawSegment(m, a, b, s, zoneTurn) });
