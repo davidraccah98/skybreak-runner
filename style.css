@@ -135,8 +135,8 @@ button:disabled { opacity: .4; }
 
 /* Versione Moris: niente carte, niente Mana, niente riquadro del rivale: lo schermo è tutto strada. */
 .mode-moris #rival-box, .mode-moris #mana { display: none; }
-/* la carta raccolta: un'icona piccola, fissa in basso al centro */
-#hand .card.item { width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: 50%; left: calc(50% - var(--u) * 7.5); right: auto; top: auto; bottom: calc(var(--u) * 5); background: #0f172acc; overflow: visible; }
+/* la carta raccolta: un'icona piccola, fissa in basso al centro. Si guarda soltanto: il doppio tocco vale ovunque */
+#hand .card.item { pointer-events: none; width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: 50%; left: calc(50% - var(--u) * 7.5); right: auto; top: auto; bottom: calc(var(--u) * 5); background: #0f172acc; overflow: visible; }
 #hand .card.item.empty { visibility: hidden; }
 #hand .card.item .glyph { inset: 0; font-size: calc(var(--u) * 8); }
 #hand .card.item .more { position: absolute; top: calc(var(--u) * -1); right: calc(var(--u) * -1); width: calc(var(--u) * 5.5); height: calc(var(--u) * 5.5); border-radius: 50%; display: grid; place-items: center; background: #5eead4; color: #04122b; font-weight: 900; font-size: calc(var(--u) * 3.2); }

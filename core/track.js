@@ -188,10 +188,11 @@ const SAMPLE_ITEMS = [
 ];
 export const SAMPLE_TRACK = buildTrack({ id: 'campione-2', name: 'Pista campione', length: 2400, items: SAMPLE_ITEMS });
 
-// Pista della versione Moris: la stessa strada con circa il 40% di ostacoli in meno, e le carte da raccogliere.
+// Pista della versione Moris: la stessa strada con circa un quarto di ostacoli in meno, e le carte da raccogliere.
+// (Alla prima prova gli ostacoli tolti erano il 40%: Moris ne ha chiesti di nuovo alcuni, 20/12.)
 // Ogni carta è in un punto in cui prenderla costa qualcosa (una corsia lenta, un ostacolo subito dopo, un rialzo
 // su cui bisogna essere saliti), ma si può sempre prendere senza urtare.
-const MORIS_REMOVED = new Set([95, 170, 235, 360, 470, 655, 985, 1050, 1420, 1565, 1865, 1950, 2062, 2140, 2295]);
+const MORIS_REMOVED = new Set([95, 170, 235, 470, 655, 1050, 1420, 1865, 2062, 2140, 2295]);
 const OBSTACLE_KINDS = new Set(['low', 'high', 'wall']);
 export const MORIS_TRACK = buildTrack({
   id: 'moris-1', name: 'Pista Moris', length: 2400,

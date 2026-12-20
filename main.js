@@ -282,7 +282,7 @@ for (const ev of ['pointerup', 'pointercancel']) road.addEventListener(ev, (e) =
 
 // ───────── Carte: un tocco. Le trappole a corsia cadono nella corsia in cui ti trovi ─────────
 const nowS = () => performance.now() / 1000;
-// Moris: un doppio tocco (sull'icona in basso o sulla strada) usa una carta sola, l'ultima raccolta
+// Moris: un doppio tocco in un punto qualsiasi dello schermo usa una carta sola, l'ultima raccolta
 let lastTap = -1;
 function doubleTap() {
   if (phase !== 'race') return;
