@@ -3,7 +3,7 @@
 
 import { CARDS, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
-import { gradeAt, levelAt } from './track.js';
+import { gradeAt, levelAt, fallAt } from './track.js';
 
 const EPS = 1e-9;
 
@@ -60,6 +60,7 @@ export function streakOf(state, r) {
 export function speedOf(state, r) {
   const { cfg } = state;
   let m = streakOf(state, r) * (1 - cfg.slope.k * gradeAt(state.track, r.s));
+  if (fallAt(state.track, r.s)) m *= cfg.fall.mult;
   for (const e of r.mods) if (state.t < e.until) m *= e.mult; // PROVA: più copie si moltiplicano
   if (r.hitAt >= 0) {
     const k = (state.t - r.hitAt - cfg.hit.stun) / cfg.hit.recover;

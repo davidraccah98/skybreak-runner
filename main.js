@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, groundOf, airborne, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions,
 } from './core/index.js';
 
@@ -167,6 +167,22 @@ function cardHTML(card, lane) {
   const aim = card.shape === 'lane' ? 'tua corsia' : card.shape === 'wide' ? '3 corsie' : '';
   return `<span class="cost">${card.cost}</span>${body}<span class="name">${card.name}<small>${aim}</small></span>`;
 }
+// Che cosa farebbe questa trappola se la giocassi adesso. Guarda gli ostacoli che il rivale troverà attorno al punto
+// di caduta: 'chiude' = non resta nessun passaggio (solo lo Scudo lo salva); 'stringe' = gli toglie una corsia libera;
+// 'in corsia' = cade da sola nella corsia in cui sta correndo.
+function trapTip(card, lane) {
+  const cfg = match.cfg, rival = match.runners[1], S = rival.s + cfg.cruise * card.lead, len = card.len ?? cfg.trapLen;
+  if (S >= match.track.length) return '';
+  let env = 0;
+  for (const o of match.track.obstacles) if (o.s < S + len + 8 && o.s + o.len > S - 8) env |= o.mask;
+  for (const tr of match.traps) if (tr.target === 1 && tr.s < S + len + 8 && tr.s + tr.len > S - 8) env |= tr.mask;
+  const tm = cardMask(card, lane), after = env | tm;
+  const freeLanes = (mask) => [0, 1, 2].filter((l) => ((mask >> l) & 0b1001001) !== 0b1001001).length;
+  if (after === 511) return 'chiude';
+  if (env && freeLanes(after) < freeLanes(env)) return 'stringe';
+  if (card.shape === 'lane' && lane === Math.round(rival.x)) return 'in corsia';
+  return '';
+}
 function updateHud(now) {
   const [me, rival] = match.runners, L = match.track.length, lane = Math.round(me.x);
   document.querySelectorAll('#hand .card').forEach((el, slot) => {
@@ -178,6 +194,8 @@ function updateHud(now) {
       el.innerHTML = cardHTML(card, lane); handShown[slot] = key;
     }
     el.classList.toggle('poor', me.mana + 1e-9 < card.cost);
+    const tip = card.family === 'trap' && me.mana + 1e-9 >= card.cost ? trapTip(card, lane) : '';
+    if (el.dataset.tip !== tip) el.dataset.tip = tip;
   });
   $('mana-fill').style.transform = `scaleX(${me.mana / match.cfg.manaMax})`;
   $('mana-num').textContent = Math.floor(me.mana + 1e-9);
@@ -187,7 +205,7 @@ function updateHud(now) {
   if (match.t < me.shieldUntil) fxs.push('🛡 Scudo');
   for (const m of me.mods) fxs.push(m.mult > 1 ? '⚡ Scatto' : '⚓ Zavorra');
   const grade = gradeAt(match.track, me.s);
-  if (grade > 0.01) fxs.push('▲ Salita'); else if (grade < -0.01) fxs.push('▼ Discesa');
+  if (fallAt(match.track, me.s)) fxs.push('▼ Caduta libera'); else if (grade > 0.01) fxs.push('▲ Salita'); else if (grade < -0.01) fxs.push('▼ Discesa');
   const kmh = Math.round(speedOf(match, me) * 3.6), streak = Math.round((streakOf(match, me) - 1) * 100);
   $('status').innerHTML = `${match.t.toFixed(1)} s<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>
     <small>${kmh} km/h · slancio +${streak}%</small>
@@ -236,6 +254,7 @@ const pose = { slide: 0, squash: 0, wasAir: false };
 // Y è l'altezza sopra il terreno in quel punto. La visuale resta orizzontale: è la strada che sale e scende,
 // quindi un dosso nasconde ciò che sta oltre e una discesa non si vede finché non ci si affaccia.
 const terrain = { s: 0, h: 0 };
+let fallK = 0; // 0 sulla strada, 1 in caduta libera
 const ground = (d) => heightAt(match.track, terrain.s + d) - terrain.h;
 // LIFT: il livello del piano su cui poggia ciò che si sta disegnando (gradini di corsia, dirupi).
 let LIFT = 0;
@@ -325,6 +344,18 @@ function drawRunner(r, now, dtReal) {
   const bw = (0.5 + 0.5 * pose.slide) * k / Math.sqrt(stretch), bh = (0.85 - 0.5 * pose.slide) * k * stretch;
   const legs = (air ? 0.12 : 0.3 * (1 - pose.slide)) * k * (1 - 0.3 * pose.squash);
   const by = proj(X, r.y, 0).y, lean = (r.lane - r.x) * 0.3;
+  if (fallK > 0.5) { // in caduta: visto dall'alto, braccia e gambe aperte; in "scivolata" si raccoglie
+    const open = 1 - 0.6 * pose.slide, wob = Math.sin(now * 11) * 0.04 * k;
+    ctx.save(); ctx.translate(g.x, by - 0.45 * k); ctx.rotate(lean);
+    if (match.t < r.shieldUntil) { ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, 0.95 * k, 0, 7); ctx.stroke(); }
+    ctx.strokeStyle = shade('#5eead4', 0.65); ctx.lineWidth = 0.14 * k; ctx.lineCap = 'round'; ctx.beginPath();
+    for (const sx of [-1, 1]) { ctx.moveTo(sx * 0.15 * k, -0.2 * k); ctx.lineTo(sx * 0.6 * k * open, -0.5 * k * open + wob * sx); ctx.moveTo(sx * 0.12 * k, 0.3 * k); ctx.lineTo(sx * 0.42 * k * open, 0.75 * k * open - wob * sx); }
+    ctx.stroke();
+    ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(-0.24 * k, -0.35 * k, 0.48 * k, 0.72 * k, 0.16 * k); ctx.fill();
+    ctx.fillStyle = '#fef3c7'; ctx.beginPath(); ctx.arc(0, -0.5 * k, 0.17 * k, 0, 7); ctx.fill();
+    ctx.restore();
+    return;
+  }
   ctx.save(); ctx.translate(g.x, by); ctx.rotate(lean);
   if (match.t < r.shieldUntil) { ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -0.65 * k, 0.95 * k, 0, 7); ctx.stroke(); ctx.fillStyle = '#60a5fa22'; ctx.fill(); }
   if (legs > 0.02 * k) {
@@ -342,6 +373,12 @@ function drawRunner(r, now, dtReal) {
 // ostacoli: così un tratto vicino copre quello che gli sta dietro.
 function drawSegment(m, a, b, s, turn) {
   const track = match.track, odd = ((Math.floor(m / 8) % 2) + 2) % 2, bb = b + 0.15, g = gradeAt(track, m + SEG / 2);
+  if (fallAt(track, m + SEG / 2)) { // caduta libera: al posto della strada, la parete lungo cui si precipita
+    quad([proj(-GROUND_HALF, 0, a), proj(GROUND_HALF, 0, a), proj(GROUND_HALF, 0, bb), proj(-GROUND_HALF, 0, bb)], odd ? '#3b3531' : '#332e2a');
+    quad([proj(-ROAD_HALF, 0, a), proj(ROAD_HALF, 0, a), proj(ROAD_HALF, 0, bb), proj(-ROAD_HALF, 0, bb)], odd ? '#57534e' : '#4a4642');
+    for (const e of [-ROAD_HALF, -LANE_W / 2, LANE_W / 2, ROAD_HALF]) { const p0 = proj(e, 0, a), p1 = proj(e, 0, bb); ctx.strokeStyle = Math.abs(e) > 1 ? '#5eead4' : '#ffffff33'; ctx.lineWidth = Math.abs(e) > 1 ? 2 : 1; ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke(); }
+    return;
+  }
   const sa = Math.max(m, s + a) + 0.001, sb = Math.min(m + SEG, s + b) - 0.001; // i livelli ai due capi del tratto
   const base = levelAt(track, null, sa);
   // il terreno ai lati della strada (non sopra: coprirebbe le corsie ribassate più lontane)
@@ -381,6 +418,12 @@ function drawSegment(m, a, b, s, turn) {
 function render(now, dtReal) {
   const me = match.runners[0], s = me.s, track = match.track;
   terrain.s = s; terrain.h = heightAt(track, s);
+  // Caduta libera: stessa pista, altra prospettiva. Si guarda giù lungo la parete: il punto di fuga scende verso
+  // il centro dello schermo. Entra in 15 metri, esce negli ultimi 30 (la visuale si rialza prima di toccare terra).
+  const fz = fallAt(track, s), nextFall = track.falls.find((z) => z.s > s), fallLeft = fz ? fz.s + fz.len - s : 0;
+  const fk0 = fz ? clamp(Math.min((s - fz.s) / 15, fallLeft / 30), 0, 1) : 0;
+  fallK = fk0 * fk0 * (3 - 2 * fk0);
+  view.horizon = H * (0.25 + 0.2 * fallK); view.camH = (view.feet - view.horizon) / view.k0;
   view.camX += (laneX(ease(me.x)) * 0.55 - view.camX) * Math.min(1, dtReal * 10);
   const myGround = groundOf(match, me); // la visuale segue il piano su cui si corre e, un po', il salto
   // in un volo lungo (dirupo) scende insieme al corridore, senza lasciarlo uscire dall'inquadratura
@@ -394,10 +437,23 @@ function render(now, dtReal) {
   ctx.fillStyle = sky; ctx.fillRect(-W, -H, W * 3, H + view.horizon);
   ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(W * 0.7, view.horizon - H * 0.03, W * 0.09, 0, 7); ctx.fill();
   ctx.fillStyle = '#0a0f1f'; ctx.fillRect(-W, view.horizon, W * 3, H * 2);
+  if (fallK > 0) { // sotto di sé: l'aria e, in fondo, il terreno che si avvicina
+    ctx.globalAlpha = fallK;
+    const air = ctx.createRadialGradient(W / 2, view.horizon, 0, W / 2, view.horizon, H * 0.8);
+    air.addColorStop(0, '#7dd3fc'); air.addColorStop(0.35, '#0e7490'); air.addColorStop(1, '#082f49');
+    ctx.fillStyle = air; ctx.fillRect(-W, -H, W * 3, H * 3);
+    const rad = W * 0.55 * (30 / (fallLeft + 30));
+    ctx.fillStyle = '#14532d'; ctx.beginPath(); ctx.ellipse(W / 2, view.horizon, rad * 1.6, rad, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#1e293b'; ctx.fillRect(W / 2 - rad * 0.22, view.horizon - rad, rad * 0.44, rad * 2);
+    ctx.globalAlpha = 1;
+  }
 
   const turn = track.turns[me.turnIdx], near = -CAM_BACK + 0.8;
   const cut = turn && !me.turned ? turn.s - s : Infinity; // oltre la curva non si vede finché non si svolta
-  const far = Math.min(FAR, cut, track.length - s + 12);
+  let far = Math.min(FAR, cut, track.length - s + 12);
+  // oltre il bordo non si vede finché non ci si butta; in caduta il terreno compare solo alla fine
+  if (fz) far = Math.min(far, fallLeft + FAR * (1 - clamp(fallLeft / 30, 0, 1)));
+  else if (nextFall) far = Math.min(far, nextFall.s - s);
   const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
   const zoneTurn = turn && !me.turned ? turn : null;
   for (let m = Math.floor((s + near) / SEG) * SEG; m < s + far; m += SEG) {
@@ -445,7 +501,7 @@ function render(now, dtReal) {
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.draw();
 
-  if (me.mods.some((e) => e.mult > 1 && match.t < e.until)) { // scie durante lo Scatto
+  if (fallK > 0.3 || me.mods.some((e) => e.mult > 1 && match.t < e.until)) { // scie durante lo Scatto
     ctx.strokeStyle = '#ffffff66'; ctx.lineWidth = 2;
     for (let i = 0; i < 10; i++) { const x = ((i * 97 + now * 900) % (W * 1.2)) - W * 0.1, y = (i * 53) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (x - W / 2) * 0.12, y + (y - view.horizon) * 0.12); ctx.stroke(); }
   }
@@ -459,7 +515,7 @@ function renderRival() {
   rctx.clearRect(0, 0, w, h);
   const top = w * 0.12, gridH = w * 0.42, stripH = h - top - gridH - 6, AHEAD = 75, BEHIND = 8;
   const lw = (w - 12) / 3, x0 = 6, yOf = (d) => top + stripH * (1 - (d + BEHIND) / (AHEAD + BEHIND));
-  rctx.fillStyle = '#1e293b'; rctx.fillRect(x0, top, lw * 3, stripH);
+  rctx.fillStyle = fallAt(track, r.s) ? '#4a4642' : '#1e293b'; rctx.fillRect(x0, top, lw * 3, stripH);
   rctx.strokeStyle = '#ffffff22'; rctx.lineWidth = 1;
   for (let i = 1; i < 3; i++) { rctx.beginPath(); rctx.moveTo(x0 + lw * i, top); rctx.lineTo(x0 + lw * i, top + stripH); rctx.stroke(); }
   const hGrid = (stripH / (AHEAD + BEHIND)) * 9;
@@ -472,6 +528,13 @@ function renderRival() {
   };
   for (const o of track.obstacles) mini(o.mask, o.s - r.s, ENV_COLOR[o.kind], 1);
   for (const tr of match.traps) if (tr.target === 1) mini(tr.mask, tr.s - r.s, tr.lethal ? '#f43f5e' : '#e879f9', match.t >= tr.activeAt ? 1 : 0.5);
+  // dove cadrebbe adesso una tua trappola: 60 metri davanti a lui, nella corsia in cui sei tu
+  if (match.runners[0].hand.some((c) => CARDS[c.card].family === 'trap')) {
+    const d = match.cfg.cruise * 3, y = yOf(d) - hGrid, myLane = Math.round(match.runners[0].x);
+    rctx.strokeStyle = '#e879f9'; rctx.lineWidth = 1.5; rctx.setLineDash([3, 2]);
+    rctx.strokeRect(x0 + lw * myLane + 1.5, y, lw - 3, hGrid); rctx.setLineDash([]);
+    rctx.fillStyle = '#e879f955'; rctx.fillRect(x0, y + hGrid, lw * 3, 1);
+  }
   const turn = track.turns[r.turnIdx];
   if (turn && turn.s - r.s < AHEAD) { const y = yOf(turn.s - r.s); rctx.fillStyle = '#fde047'; rctx.fillRect(x0, y - 2, lw * 3, 3); rctx.font = `900 ${lw * 0.6}px system-ui`; rctx.textAlign = 'center'; rctx.fillText(turn.dir > 0 ? '»' : '«', x0 + lw * 1.5, y - 4); }
   if (track.length - r.s < AHEAD) { rctx.fillStyle = '#fff'; rctx.fillRect(x0, yOf(track.length - r.s) - 2, lw * 3, 3); }

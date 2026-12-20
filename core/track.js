@@ -12,13 +12,14 @@ export const KIND_MASK = {
 
 // scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
 export function buildTrack({ id, name, length, items, scale = 1 }) {
-  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [];
+  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [], falls = [];
   length *= scale;
   for (const raw of items) {
     const it = { ...raw, s: raw.s * scale };
     if (it.kind === 'turn') turns.push({ s: it.s, dir: it.dir });
     else if (it.kind === 'slope') slopes.push({ s: it.s, len: it.len * scale, grade: it.grade });
     else if (it.kind === 'cliff') cliffs.push({ s: it.s, drop: it.drop });
+    else if (it.kind === 'fall') falls.push({ s: it.s, len: it.len * scale });
     else if (it.kind === 'step') for (const lane of it.lanes) steps.push({ s: it.s, len: it.len * scale, lane, level: it.level });
     else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
@@ -28,10 +29,16 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
   obstacles.sort((a, b) => a.s - b.s);
   turns.sort((a, b) => a.s - b.s);
   slopes.sort((a, b) => a.s - b.s);
-  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, heights: [0] };
+  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, falls, heights: [0] };
   // Quota del terreno, un campione al metro (la pendenza è dolce: basta il metodo dei trapezi).
   for (let i = 1; i <= Math.ceil(length) + 1; i++) track.heights.push(track.heights[i - 1] + (gradeAt(track, i - 1) + gradeAt(track, i)) / 2);
   return track;
+}
+
+// Il tratto di caduta libera che contiene s, oppure null.
+export function fallAt(track, s) {
+  for (const f of track.falls) if (s >= f.s && s < f.s + f.len) return f;
+  return null;
 }
 
 // Pendenza nel punto s: positiva in salita, negativa in discesa. Entra ed esce in modo graduale (dossi arrotondati).
@@ -76,7 +83,7 @@ export function checkTrack(track, cfg) {
   return problems;
 }
 
-// Pista campione: 1200 m. Tre corsie, rampe, strettoie, una salita, una discesa, un dirupo e corsie a livelli.
+// Pista campione: 1200 m. Tre corsie, rampe, strettoie, una salita, una discesa, una caduta libera e corsie a livelli.
 // Per ora è un rettilineo: le curve (doppio swipe) restano nelle regole ma non su questa pista.
 export const SAMPLE_TRACK = buildTrack({
   id: 'campione-1',
@@ -92,9 +99,12 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 158, kind: 'wall', lanes: [1] },
     { s: 159, kind: 'low', lanes: [0] },
     { s: 159, kind: 'high', lanes: [2] },
-    // dirupo (metro 620): tre rampe lanciano oltre il bordo, si atterra sei metri più in basso
-    { s: 307, kind: 'ramp', lane: 0 }, { s: 307, kind: 'ramp', lane: 1 }, { s: 307, kind: 'ramp', lane: 2 },
-    { s: 310, kind: 'cliff', drop: 6 },
+    // caduta libera (metri 620-750): oltre il bordo si precipita, e si schiva come sempre
+    { s: 310, kind: 'fall', len: 65 },
+    { s: 326, kind: 'wall', lanes: [1] },
+    { s: 340, kind: 'wall', lanes: [0, 2] },
+    { s: 353, kind: 'low', lanes: [0, 1, 2] },
+    { s: 366, kind: 'wall', lanes: [0, 1] },
     // centro rialzato (metri 1000-1050) con una barriera sopra
     { s: 500, kind: 'step', len: 25, lanes: [1], level: 1 },
     { s: 514, kind: 'low', lanes: [1] },
@@ -113,8 +123,6 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 285, kind: 'low', lanes: [0, 1, 2] },
     { s: 300, kind: 'high', lanes: [0, 1] },
     { s: 300, kind: 'wall', lanes: [2] },
-    { s: 355, kind: 'wall', lanes: [0, 2] }, // strettoia lunga
-    { s: 363, kind: 'low', lanes: [1] },
     { s: 390, kind: 'ramp', lane: 0 },
     { s: 395, kind: 'low', lanes: [0] },
     { s: 410, kind: 'wall', lanes: [1] },
