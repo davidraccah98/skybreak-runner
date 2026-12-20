@@ -12,12 +12,14 @@ export const KIND_MASK = {
 
 // scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
 export function buildTrack({ id, name, length, items, scale = 1 }) {
-  const obstacles = [], ramps = [], turns = [], slopes = [];
+  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [];
   length *= scale;
   for (const raw of items) {
     const it = { ...raw, s: raw.s * scale };
     if (it.kind === 'turn') turns.push({ s: it.s, dir: it.dir });
     else if (it.kind === 'slope') slopes.push({ s: it.s, len: it.len * scale, grade: it.grade });
+    else if (it.kind === 'cliff') cliffs.push({ s: it.s, drop: it.drop });
+    else if (it.kind === 'step') for (const lane of it.lanes) steps.push({ s: it.s, len: it.len * scale, lane, level: it.level });
     else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
       obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? (it.kind === 'wall' ? 6 : 1.5), kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
@@ -26,7 +28,7 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
   obstacles.sort((a, b) => a.s - b.s);
   turns.sort((a, b) => a.s - b.s);
   slopes.sort((a, b) => a.s - b.s);
-  const track = { id, name, length, obstacles, ramps, turns, slopes, heights: [0] };
+  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, heights: [0] };
   // Quota del terreno, un campione al metro (la pendenza è dolce: basta il metodo dei trapezi).
   for (let i = 1; i <= Math.ceil(length) + 1; i++) track.heights.push(track.heights[i - 1] + (gradeAt(track, i - 1) + gradeAt(track, i)) / 2);
   return track;
@@ -40,6 +42,21 @@ export function gradeAt(track, s) {
     return sl.grade * Math.min(1, (s - sl.s) / e, (sl.s + sl.len - s) / e);
   }
   return 0;
+}
+// Livelli. Un dirupo abbassa di netto tutte e tre le corsie. Un gradino alza (level 1) o abbassa (level −1) una
+// corsia per un tratto: dove il piano sale c'è sempre uno scivolo lungo STEP_RAMP, dove scende c'è un salto netto.
+// Quindi una corsia rialzata si imbocca dallo scivolo e finisce con un salto giù; una corsia ribassata comincia
+// con un salto giù e finisce con uno scivolo. Il livello è in metri rispetto alla strada (pendenze escluse).
+export const STEP_H = 1.2, STEP_RAMP = 8;
+// lane = null: solo i dirupi (il terreno fuori dalla strada).
+export function levelAt(track, lane, s) {
+  let y = 0;
+  for (const c of track.cliffs) if (s >= c.s) y -= c.drop;
+  if (lane !== null) for (const st of track.steps) {
+    if (st.lane !== lane || s < st.s || s >= st.s + st.len) continue;
+    y += st.level > 0 ? STEP_H * st.level * Math.min(1, (s - st.s) / STEP_RAMP) : STEP_H * st.level * Math.min(1, (st.s + st.len - s) / STEP_RAMP);
+  }
+  return y;
 }
 // Quota del terreno nel punto s, in metri rispetto alla partenza.
 export function heightAt(track, s) {
@@ -59,7 +76,7 @@ export function checkTrack(track, cfg) {
   return problems;
 }
 
-// Pista campione: 1200 m. Tre corsie, due rampe, tre strettoie, una salita e una discesa.
+// Pista campione: 1200 m. Tre corsie, rampe, strettoie, una salita, una discesa, un dirupo e corsie a livelli.
 // Per ora è un rettilineo: le curve (doppio swipe) restano nelle regole ma non su questa pista.
 export const SAMPLE_TRACK = buildTrack({
   id: 'campione-1',
@@ -67,8 +84,20 @@ export const SAMPLE_TRACK = buildTrack({
   length: 600,
   scale: 2,
   items: [
-    { s: 195, kind: 'slope', len: 55, grade: 0.12 }, // salita: dal metro 390 al 500, il dosso nasconde ciò che segue
-    { s: 400, kind: 'slope', len: 60, grade: -0.12 }, // discesa: dal metro 800 al 920, non si vede finché non ci si affaccia
+    { s: 195, kind: 'slope', len: 55, grade: 0.2 }, // salita: dal metro 390 al 500, il dosso nasconde ciò che segue
+    { s: 400, kind: 'slope', len: 60, grade: -0.2 }, // discesa: dal metro 800 al 920, non si vede finché non ci si affaccia
+    // livelli (metri 280-330): sinistra rialzata con una barriera sopra, destra ribassata con un portale dentro, al centro un muro
+    { s: 140, kind: 'step', len: 25, lanes: [0], level: 1 },
+    { s: 140, kind: 'step', len: 25, lanes: [2], level: -1 },
+    { s: 158, kind: 'wall', lanes: [1] },
+    { s: 159, kind: 'low', lanes: [0] },
+    { s: 159, kind: 'high', lanes: [2] },
+    // dirupo (metro 620): tre rampe lanciano oltre il bordo, si atterra sei metri più in basso
+    { s: 307, kind: 'ramp', lane: 0 }, { s: 307, kind: 'ramp', lane: 1 }, { s: 307, kind: 'ramp', lane: 2 },
+    { s: 310, kind: 'cliff', drop: 6 },
+    // centro rialzato (metri 1000-1050) con una barriera sopra
+    { s: 500, kind: 'step', len: 25, lanes: [1], level: 1 },
+    { s: 514, kind: 'low', lanes: [1] },
     { s: 40, kind: 'low', lanes: [1] },
     { s: 60, kind: 'wall', lanes: [0] },
     { s: 80, kind: 'high', lanes: [1] },

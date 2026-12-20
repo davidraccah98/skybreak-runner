@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions,
 } from './core/index.js';
 
@@ -237,9 +237,12 @@ const pose = { slide: 0, squash: 0, wasAir: false };
 // quindi un dosso nasconde ciò che sta oltre e una discesa non si vede finché non ci si affaccia.
 const terrain = { s: 0, h: 0 };
 const ground = (d) => heightAt(match.track, terrain.s + d) - terrain.h;
+// LIFT: il livello del piano su cui poggia ciò che si sta disegnando (gradini di corsia, dirupi).
+let LIFT = 0;
+const lifted = (y, fn) => { const o = LIFT; LIFT = y; fn(); LIFT = o; };
 function proj(X, Y, d) {
   const k = view.F / Math.max(0.6, d + CAM_BACK);
-  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y - ground(d)) * k, k };
+  return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y - LIFT - ground(d)) * k, k };
 }
 function quad(pts, fill) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
 function shade(hex, f) { const n = parseInt(hex.slice(1), 16); const c = (s) => clamp(Math.round(((n >> s) & 255) * f), 0, 255); return `rgb(${c(16)},${c(8)},${c(0)})`; }
@@ -310,12 +313,12 @@ function drawEnv(o, d) {
   }
 }
 function drawRunner(r, now, dtReal) {
-  const air = r.y > 0, sliding = !air && r.slideT > 0, stunned = isStunned(match, r);
+  const gnd = groundOf(match, r), air = airborne(match, r), sliding = !air && r.slideT > 0, stunned = isStunned(match, r);
   // pose interpolate: la scivolata entra ed esce morbida, l'atterraggio schiaccia un attimo il corpo
   pose.slide += ((sliding ? 1 : 0) - pose.slide) * Math.min(1, dtReal * 16);
   if (pose.wasAir && !air) pose.squash = 1;
   pose.wasAir = air; pose.squash *= Math.exp(-dtReal * 9);
-  const X = laneX(ease(r.x)), g = proj(X, 0, 0), k = g.k, sh = 1 - clamp(r.y / 2.4, 0, 0.6);
+  const X = laneX(ease(r.x)), g = proj(X, gnd, 0), k = g.k, sh = 1 - clamp((r.y - gnd) / 2.4, 0, 0.6);
   ctx.fillStyle = '#0009'; ctx.beginPath(); ctx.ellipse(g.x, g.y, k * (0.38 + 0.25 * pose.slide) * sh, k * 0.1 * sh, 0, 0, 7); ctx.fill();
   const color = stunned && Math.floor(now * 14) % 2 ? '#fb7185' : '#5eead4';
   const stretch = air ? 1 + clamp(Math.abs(r.vy) / 40, 0, 0.12) : 1 - 0.18 * pose.squash;
@@ -338,21 +341,39 @@ function drawRunner(r, now, dtReal) {
 // Un tratto di strada di SEG metri. La strada si disegna a tratti, dal più lontano al più vicino insieme agli
 // ostacoli: così un tratto vicino copre quello che gli sta dietro.
 function drawSegment(m, a, b, s, turn) {
-  const odd = ((Math.floor(m / 8) % 2) + 2) % 2, bb = b + 0.15, g = gradeAt(match.track, m + SEG / 2);
-  quad([proj(-GROUND_HALF, 0, a), proj(GROUND_HALF, 0, a), proj(GROUND_HALF, 0, bb), proj(-GROUND_HALF, 0, bb)], odd ? '#0d1530' : '#0a0f1f');
-  const tint = g > 0.01 ? ['#3b2f2a', '#33291f'] : g < -0.01 ? ['#1e3a4a', '#1a3340'] : ['#1e293b', '#1b2536'];
-  quad([proj(-ROAD_HALF, 0, a), proj(ROAD_HALF, 0, a), proj(ROAD_HALF, 0, bb), proj(-ROAD_HALF, 0, bb)], tint[odd]);
-  if (turn && m + SEG > turn.s - match.cfg.turn.zone) { // zona riservata alla svolta
+  const track = match.track, odd = ((Math.floor(m / 8) % 2) + 2) % 2, bb = b + 0.15, g = gradeAt(track, m + SEG / 2);
+  const sa = Math.max(m, s + a) + 0.001, sb = Math.min(m + SEG, s + b) - 0.001; // i livelli ai due capi del tratto
+  const base = levelAt(track, null, sa);
+  // il terreno ai lati della strada (non sopra: coprirebbe le corsie ribassate più lontane)
+  for (const e of [-1, 1]) quad([proj(e * GROUND_HALF, base, a), proj(e * ROAD_HALF, base, a), proj(e * ROAD_HALF, base, bb), proj(e * GROUND_HALF, base, bb)], odd ? '#0d1530' : '#0a0f1f');
+  const tint = (g > 0.01 ? ['#3b2f2a', '#33291f'] : g < -0.01 ? ['#1e3a4a', '#1a3340'] : ['#1e293b', '#1b2536'])[odd];
+  const L = [0, 1, 2].map((l) => ({ l, ya: levelAt(track, l, sa), yb: levelAt(track, l, sb) }));
+  const x0 = (l) => (l === 0 ? -ROAD_HALF : laneX(l) - LANE_W / 2), x1 = (l) => (l === 2 ? ROAD_HALF : laneX(l) + LANE_W / 2);
+  for (const q of [...L].sort((p, r) => p.ya + p.yb - r.ya - r.yb)) { // dal piano più basso al più alto
+    const rel = (q.ya + q.yb) / 2 - base;
+    const col = q.yb > q.ya + 0.01 ? (odd ? '#3f6212' : '#4d7c0f') : rel > 0.05 ? shade(tint, 1.45) : rel < -0.05 ? shade(tint, 0.6) : tint; // verde: scivolo
+    quad([proj(x0(q.l), q.ya, a), proj(x1(q.l), q.ya, a), proj(x1(q.l), q.yb, bb), proj(x0(q.l), q.yb, bb)], col);
+  }
+  // pareti fra piani diversi: si vede solo quella rivolta verso la visuale
+  const out = { ya: base, yb: base };
+  for (const [X, lf, rt] of [[-ROAD_HALF, out, L[0]], [-LANE_W / 2, L[0], L[1]], [LANE_W / 2, L[1], L[2]], [ROAD_HALF, L[2], out]]) {
+    if (Math.abs(lf.ya - rt.ya) < 0.02 && Math.abs(lf.yb - rt.yb) < 0.02) continue;
+    const leftHigher = lf.ya + lf.yb > rt.ya + rt.yb;
+    if (leftHigher ? view.camX <= X : view.camX >= X) continue;
+    quad([proj(X, lf.ya, a), proj(X, lf.yb, bb), proj(X, rt.yb, bb), proj(X, rt.ya, a)], odd ? '#64748b' : '#566377');
+  }
+  if (turn && m + SEG > turn.s - match.cfg.turn.zone) lifted(base, () => { // zona riservata alla svolta
     quad([proj(-ROAD_HALF, 0, a), proj(ROAD_HALF, 0, a), proj(ROAD_HALF, 0, bb), proj(-ROAD_HALF, 0, bb)], '#fde04733');
     if (m % 8 === 0) { const d = m - s, p0 = proj(-turn.dir * 0.9, 0, d), p1 = proj(turn.dir * 0.9, 0, d + 0.9), p2 = proj(-turn.dir * 0.9, 0, d + 1.8); ctx.strokeStyle = '#fde047'; ctx.lineWidth = Math.max(1.5, p0.k * 0.12); ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
-  }
-  for (const e of [-ROAD_HALF, ROAD_HALF]) { const p0 = proj(e, 0, a), p1 = proj(e, 0, bb); ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke(); }
-  if (m % 8 === 0 && m - s + 3 > a) for (const e of [-LANE_W / 2, LANE_W / 2]) {
-    const p0 = proj(e, 0, Math.max(a, m - s)), p1 = proj(e, 0, m - s + 3);
+  });
+  for (const [e, q] of [[-ROAD_HALF, L[0]], [ROAD_HALF, L[2]]]) { const p0 = proj(e, q.ya, a), p1 = proj(e, q.yb, bb); ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke(); }
+  if (m % 8 === 0 && m - s + 3 > a) for (const [e, lf, rt] of [[-LANE_W / 2, L[0], L[1]], [LANE_W / 2, L[1], L[2]]]) {
+    if (Math.abs(lf.ya - rt.ya) > 0.02 || Math.abs(lf.yb - rt.yb) > 0.02) continue; // fra due piani diversi c'è la parete, non la linea
+    const p0 = proj(e, lf.ya, Math.max(a, m - s)), p1 = proj(e, lf.ya + (lf.yb - lf.ya) * 0.75, m - s + 3);
     ctx.strokeStyle = '#ffffff55'; ctx.lineWidth = Math.max(1, p0.k * 0.05); ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
   }
   if (m % 16 === 0 && m - s > a) for (const e of [-1, 1]) { // paletti ai bordi: danno il senso della velocità e della pendenza
-    const p0 = proj(e * (ROAD_HALF + 0.5), 0, m - s), p1 = proj(e * (ROAD_HALF + 0.5), 1.1, m - s);
+    const p0 = proj(e * (ROAD_HALF + 0.5), base, m - s), p1 = proj(e * (ROAD_HALF + 0.5), base + 1.1, m - s);
     ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = Math.max(1, p0.k * 0.08); ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
   }
 }
@@ -361,7 +382,9 @@ function render(now, dtReal) {
   const me = match.runners[0], s = me.s, track = match.track;
   terrain.s = s; terrain.h = heightAt(track, s);
   view.camX += (laneX(ease(me.x)) * 0.55 - view.camX) * Math.min(1, dtReal * 10);
-  view.camY += (me.y * 0.3 - view.camY) * Math.min(1, dtReal * 12); // la visuale segue un po' il salto
+  const myGround = groundOf(match, me); // la visuale segue il piano su cui si corre e, un po', il salto
+  // in un volo lungo (dirupo) scende insieme al corridore, senza lasciarlo uscire dall'inquadratura
+  view.camY += (Math.max(myGround + (me.y - myGround) * 0.3, me.y - 3) - view.camY) * Math.min(1, dtReal * 8);
   fx.rot *= Math.exp(-dtReal * 6);
   ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(fx.rot); ctx.translate(-W / 2, -view.feet);
@@ -382,7 +405,7 @@ function render(now, dtReal) {
     if (b > a) items.push({ d: b - 0.001, draw: () => drawSegment(m, a, b, s, zoneTurn) });
   }
   const visible = (d, len = 0) => d + len > 0.3 && d < far; // ciò che è alle spalle non si disegna
-  for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => drawEnv(o, d) }); }
+  for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => lifted(levelAt(track, o.lane, o.s + 0.01), () => drawEnv(o, d)) }); }
   for (const tr of match.traps) {
     if (tr.target !== 0) continue;
     const d = tr.s - s; if (!visible(d, tr.len)) continue;
@@ -392,19 +415,20 @@ function render(now, dtReal) {
       const glow = tr.lethal ? '#f43f5e' : '#e879f9';
       for (let l = 0; l < 3; l++) {
         if (tr.lane !== null && tr.lane !== l) continue;
+        LIFT = levelAt(track, l, tr.s + 0.01);
         quad([proj(laneX(l) - LANE_W / 2, 0, Math.max(d - 1, 0.2)), proj(laneX(l) + LANE_W / 2, 0, Math.max(d - 1, 0.2)), proj(laneX(l) + LANE_W / 2, 0, d + tr.len + 1), proj(laneX(l) - LANE_W / 2, 0, d + tr.len + 1)], glow + '66');
         drawEnv({ kind: tr.kind, lane: l, len: tr.len }, d);
       }
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = 1; LIFT = 0;
     } });
   }
   for (const rp of track.ramps) {
     const d = rp.s - s; if (!visible(d, rp.len)) continue;
-    items.push({ d, draw: () => {
+    items.push({ d, draw: () => lifted(levelAt(track, rp.lane, rp.s), () => {
       const X = laneX(rp.lane), w = LANE_W * 0.9, dn = Math.max(d, near);
       quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 1, d + rp.len), proj(X - w / 2, 1, d + rp.len)], '#a3e635');
       quad([proj(X - w / 2, 0.5, d + rp.len / 2), proj(X, 0.75, d + rp.len * 0.75), proj(X + w / 2, 0.5, d + rp.len / 2), proj(X, 0.62, d + rp.len * 0.62)], '#365314');
-    } });
+    }) });
   }
   if (turn && !me.turned && cut < FAR) items.push({ d: cut, draw: () => {
     box(0, ROAD_HALF * 2, 0, 2.6, cut, 0.5, '#fde047', 0.9);
@@ -412,12 +436,12 @@ function render(now, dtReal) {
     ctx.fillText(turn.dir > 0 ? '»»' : '««', c.x, c.y);
   } });
   const fd = track.length - s;
-  if (visible(fd, 2)) items.push({ d: fd - 0.002, draw: () => {
+  if (visible(fd, 2)) items.push({ d: fd - 0.002, draw: () => lifted(levelAt(track, null, track.length), () => {
     for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) {
       const x0 = -ROAD_HALF + (i * ROAD_HALF) / 3, x1 = x0 + ROAD_HALF / 3;
       quad([proj(x0, 0, fd + j), proj(x1, 0, fd + j), proj(x1, 0, fd + j + 1), proj(x0, 0, fd + j + 1)], (i + j) % 2 ? '#fff' : '#111');
     }
-  } });
+  }) });
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.draw();
 
@@ -488,4 +512,4 @@ $('ver').textContent = DEFAULT_CONFIG.version.replace('runner-', 'versione ');
 drawDeckScreen();
 resize();
 requestAnimationFrame(frame);
-window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, get ui() { return ui; } };
+window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, bench: (n = 100) => { const t0 = performance.now(); for (let i = 0; i < n; i++) render(nowS(), 0); return (performance.now() - t0) / n; }, get ui() { return ui; } };

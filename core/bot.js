@@ -2,7 +2,8 @@
 // Vede solo ciò che vedrebbe un giocatore: il proprio percorso, le trappole visibili, la posizione del rivale.
 
 import { CARDS } from './cards.js';
-import { rnd, speedOf, inTurnZone, isStunned } from './sim.js';
+import { rnd, speedOf, inTurnZone, isStunned, airborne } from './sim.js';
+import { levelAt } from './track.js';
 
 export function createBot({ seed = 1, err = 0, cards = true, pace = 1 } = {}) {
   return { rs: seed | 0, err, cards, pace, seen: new Map(), nextSwipeT: 0, nextCardT: 3 };
@@ -36,10 +37,11 @@ export function botActions(state, p, bot) {
         for (let lane = 0; lane < 3; lane++) for (let row = 0; row < 3; row++) {
           if (mask & (1 << (row * 3 + lane))) continue;
           if (zone && lane !== r.lane) continue;
+          if (lane !== r.lane && levelAt(track, lane, r.s) > r.y + cfg.climb) continue; // corsia più alta: da qui non si prende
           const cost = Math.abs(lane - r.lane) + (row === 1 ? 0 : 0.6);
           if (!best || cost < best.cost) best = { lane, row, cost };
         }
-        const dist = first.s - r.s, air = r.y > 0 || r.vy > 0;
+        const dist = first.s - r.s, air = airborne(state, r);
         if (!best) {
           const slot = r.hand.findIndex((c) => c.card === 'scudo');
           if (slot >= 0 && r.mana >= CARDS.scudo.cost && state.t >= r.shieldUntil && dist < v * 1.2) out.push({ type: 'card', slot });

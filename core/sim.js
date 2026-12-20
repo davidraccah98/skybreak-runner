@@ -3,7 +3,7 @@
 
 import { CARDS, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
-import { gradeAt } from './track.js';
+import { gradeAt, levelAt } from './track.js';
 
 const EPS = 1e-9;
 
@@ -73,9 +73,13 @@ export const inTurnZone = (state, r) => {
   const turn = state.track.turns[r.turnIdx];
   return !!turn && !r.turned && r.s >= turn.s - state.cfg.turn.zone && r.s < turn.s;
 };
+// r.y è l'altezza rispetto alla strada; il piano sotto i piedi dipende dalla corsia (gradini) e dai dirupi.
+export const groundOf = (state, r) => levelAt(state.track, Math.round(r.x), r.s);
+export const airborne = (state, r) => r.vy > 0 || r.y > groundOf(state, r) + 1e-6;
 // Casella occupata: riga 0 Salto, 1 Corsa, 2 Scivolata; colonna = corsia più vicina.
 export function cellOf(state, r) {
-  const row = r.y > state.cfg.airThreshold ? 0 : r.y === 0 && r.slideT > 0 ? 2 : 1;
+  const rel = r.y - groundOf(state, r);
+  const row = rel > state.cfg.airThreshold ? 0 : rel <= 1e-6 && r.vy <= 0 && r.slideT > 0 ? 2 : 1;
   return row * 3 + Math.round(r.x);
 }
 
@@ -101,16 +105,18 @@ export function act(state, p, a) {
     }
     const lane = Math.max(0, Math.min(2, r.lane + a.dir));
     if (lane === r.lane) return { ok: false, reason: 'bordo' }; // PROVA: swipe contro il muro laterale senza effetto
+    // una corsia più alta si prende solo saltando: da terra lo swipe non ha effetto e non costa nulla
+    if (levelAt(state.track, lane, r.s) > r.y + cfg.climb) return { ok: false, reason: 'gradino' };
     r.lane = lane;
     return { ok: true };
   }
   if (a.type === 'jump') {
-    if (r.y > 0 || r.vy > 0) { r.jumpBuf = state.t + cfg.inputBuffer; return { ok: false, reason: 'in volo' }; }
+    if (airborne(state, r)) { r.jumpBuf = state.t + cfg.inputBuffer; return { ok: false, reason: 'in volo' }; }
     r.vy = (4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0; // anche da una scivolata in corso
     return { ok: true };
   }
   if (a.type === 'slide') {
-    if (r.y > 0 || r.vy > 0) { r.fastFall = true; r.slideOnLand = true; } // in volo: discesa accelerata, poi scivolata
+    if (airborne(state, r)) { r.fastFall = true; r.slideOnLand = true; } // in volo: discesa accelerata, poi scivolata
     else r.slideT = cfg.slideTime;
     return { ok: true };
   }
@@ -145,7 +151,7 @@ function playCard(state, p, slot) {
 }
 
 function land(r, cfg) {
-  r.y = 0; r.vy = 0; r.fastFall = false;
+  r.vy = 0; r.fastFall = false;
   if (r.slideOnLand) { r.slideT = cfg.slideTime; r.slideOnLand = false; }
 }
 
@@ -153,7 +159,8 @@ function ordinaryHit(state, r, p, endS, what) {
   const { cfg } = state;
   r.s = Math.max(r.s, endS + cfg.hit.skip); // riparte oltre l'ostacolo, rallentato
   r.clearS = r.s; r.hitAt = state.t; r.streakFrom = state.t; // lo slancio riparte da zero
-  r.y = 0; r.vy = 0; r.slideT = 0; r.fastFall = false; r.slideOnLand = false; r.jumpBuf = -1; r.x = r.lane;
+  r.vy = 0; r.slideT = 0; r.fastFall = false; r.slideOnLand = false; r.jumpBuf = -1; r.x = r.lane;
+  r.y = levelAt(state.track, r.lane, r.s);
   r.stats.hits++;
   emit(state, 'hit', p, { what });
 }
@@ -169,19 +176,24 @@ function stepRunner(state, p) {
   const dx = r.lane - r.x;
   if (dx !== 0) { const stepX = dt / cfg.laneChange; r.x = Math.abs(dx) <= stepX ? r.lane : r.x + Math.sign(dx) * stepX; }
 
-  if (r.y > 0 || r.vy > 0) {
+  const gnd = groundOf(state, r);
+  if (r.y < gnd) r.y = gnd; // PROVA: entrando di lato su uno scivolo si sale senza urto
+  let grounded = false;
+  if (r.y > gnd + EPS || r.vy > 0) {
     const g = (8 * cfg.jumpHeight) / (cfg.jumpTime * cfg.jumpTime);
     r.vy = r.fastFall ? -cfg.fastFallSpeed : r.vy - g * dt;
     r.y += r.vy * dt;
-    if (r.y <= 0) {
-      land(r, cfg);
+    if (r.y <= gnd) {
+      r.y = gnd; land(r, cfg);
       if (state.t <= r.jumpBuf) { r.vy = (4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0; } // salto messo in coda
       r.jumpBuf = -1;
     }
-  } else if (r.slideT > 0) {
-    r.slideT = Math.max(0, r.slideT - dt);
+  } else {
+    grounded = true;
+    const sliding = r.slideT > 0;
+    if (sliding) r.slideT = Math.max(0, r.slideT - dt);
     // non ci si rialza sotto qualcosa: la scivolata dura finché sopra c'è un ostacolo che colpirebbe chi sta in piedi
-    if (r.slideT === 0 && cfg.slideHold) {
+    if (sliding && r.slideT === 0 && cfg.slideHold) {
       const lane = Math.round(r.x), stand = 1 << (3 + lane), low = 1 << (6 + lane);
       const over = (o) => o.s - 1 < r.s && r.s < o.s + o.len + 0.5 && (o.mask & stand) && !(o.mask & low);
       if (track.obstacles.some(over) || state.traps.some((tr) => tr.target === p && over(tr))) r.slideT = dt;
@@ -190,9 +202,12 @@ function stepRunner(state, p) {
 
   const v = speedOf(state, r), prevS = r.s;
   r.s += v * dt;
+  // a terra si segue il piano (scivoli); se il piano scende di netto si resta in aria e si cade
+  const g2 = groundOf(state, r);
+  if (r.y < g2 || (grounded && g2 >= r.y - 0.35)) r.y = g2;
 
   for (const ramp of track.ramps) {
-    if (prevS < ramp.s && r.s >= ramp.s && Math.round(r.x) === ramp.lane && r.y === 0) {
+    if (prevS < ramp.s && r.s >= ramp.s && Math.round(r.x) === ramp.lane && grounded) {
       const g = (8 * cfg.jumpHeight) / (cfg.jumpTime * cfg.jumpTime);
       r.vy = (g * cfg.rampTime) / 2; r.slideT = 0;
       emit(state, 'ramp', p);
