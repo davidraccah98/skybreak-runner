@@ -97,10 +97,12 @@ $('copy-all').addEventListener('click', (e) => copyText(JSON.stringify(savedReco
 // ───────── Partita in rete ─────────
 // In rete viaggiano solo i comandi. Il server (apps/runner/src/rooms.ts) li ordina e dà l'esito ufficiale.
 const params = new URLSearchParams(location.search);
+// Il server pubblico delle stanze, per il sito di prova (che è fatto solo di pagine).
+const PUBLIC_SERVER = 'wss://static.161.107.225.46.clients.your-server.de/runner/ws';
 const NET_URL = (() => {
   const given = params.get('server');
   if (given && /^wss?:\/\//.test(given)) return given;
-  if (location.hostname.endsWith('github.io')) return null; // il sito di prova è fatto solo di pagine: non ha un server
+  if (location.hostname.endsWith('github.io')) return PUBLIC_SERVER;
   return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
 })();
 const LAG = clamp(Number(params.get('lag')) || 0, 0, 2000); // ritardo finto in ms (andata più ritorno), per provare una rete cattiva
