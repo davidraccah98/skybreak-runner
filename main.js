@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions, exportMatch,
 } from './core/index.js';
 
@@ -24,13 +24,12 @@ let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
 let rivalDeck = [];
 let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
-const fx = { rot: 0, flash: 0, flashColor: '#f43f5e', toastT: 0 };
+const fx = { rot: 0, flash: 0, flashColor: '#f43f5e', toastT: 0, bolts: [] }; // bolts: i fulmini da mostrare per un istante
 
 // ───────── Schermata del mazzo ─────────
 function randomDeck() {
-  const pool = CARD_IDS.filter((c) => c !== 'mina'), d = [];
-  for (let i = 0; i < 6; i++) d.push(pool[Math.floor(Math.random() * pool.length)]);
-  if (Math.random() < 0.5) d[0] = 'mina';
+  const d = [];
+  for (let i = 0; i < 6; i++) d.push(CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)]);
   return d.sort();
 }
 function drawDeckScreen() {
@@ -94,7 +93,7 @@ function start() {
   match = createMatch({ track: SAMPLE_TRACK, decks: [deck, rivalDeck], seed, config: { manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
   ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
-  acc = 0; fx.rot = 0; fx.flash = 0; cam.fall = 0; cam.zoom = 1; cam.roll = 0;
+  acc = 0; fx.rot = 0; fx.flash = 0; fx.bolts = []; cam.fall = 0; cam.zoom = 1; cam.roll = 0;
   app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
   $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
   handShown = [null, null, null];
@@ -120,8 +119,7 @@ function finish() {
     ['Urti (tu · rivale)', `${me.stats.hits} · ${rival.stats.hits}`],
     ['Metri persi negli urti', `${lost(me)} · ${lost(rival)}`],
     ['— di cui slancio azzerato', `${Math.round(me.stats.mStreak)} · ${Math.round(rival.stats.mStreak)}`],
-    ['Metri guadagnati con lo Scatto', `${Math.round(me.stats.mBoost)} · ${Math.round(rival.stats.mBoost)}`],
-    ['Metri persi sotto Zavorra', `${Math.round(me.stats.mPenalty)} · ${Math.round(rival.stats.mPenalty)}`],
+    ['Metri guadagnati con il Buff', `${Math.round(me.stats.mBoost)} · ${Math.round(rival.stats.mBoost)}`],
     ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
     ['Mana speso (tu · rivale)', `${me.stats.manaSpent} · ${rival.stats.manaSpent}`],
     ['Mazzo rivale', rivalDeck.map((c) => CARDS[c].name).join(', '), 'small'],
@@ -182,11 +180,11 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ───────── Mano e HUD ─────────
 let handShown = [null, null, null];
-const GLYPH = { scatto: '⚡', zavorra: '⚓', scudo: '🛡' };
+const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', zap: '🌩' };
 // L'icona di una carta a corsia mostra dal vivo dove cadrebbe: la colonna accesa è la corsia in cui sei.
 function cardHTML(card, lane) {
-  const on = (i) => card.rows.includes(Math.floor(i / 3)) && (card.shape === 'wide' || i % 3 === lane);
-  const body = card.shape === 'none' ? `<span class="glyph">${GLYPH[card.id] ?? '★'}</span>`
+  const on = (i) => card.rows?.includes(Math.floor(i / 3)) && (card.shape === 'wide' || i % 3 === lane);
+  const body = !card.rows ? `<span class="glyph">${GLYPH[card.id] ?? '★'}</span>`
     : `<span class="icon">${[...Array(9)].map((_, i) => `<i class="${on(i) ? 'on' : ''}"></i>`).join('')}</span>`;
   const aim = card.shape === 'lane' ? 'tua corsia' : card.shape === 'wide' ? '3 corsie' : '';
   return `<span class="cost">${card.cost}</span>${body}<span class="name">${card.name}<small>${aim}</small></span>`;
@@ -195,7 +193,7 @@ function cardHTML(card, lane) {
 // di caduta: 'chiude' = non resta nessun passaggio (solo lo Scudo lo salva); 'stringe' = gli toglie una corsia libera;
 // 'in corsia' = cade da sola nella corsia in cui sta correndo.
 function trapTip(card, lane) {
-  const cfg = match.cfg, rival = match.runners[1], S = rival.s + cfg.cruise * card.lead, len = card.len ?? cfg.trapLen;
+  const cfg = match.cfg, rival = match.runners[1], S = rival.s + cfg.cruise * streakOf(match, rival) * card.lead, len = card.len ?? cfg.trapLen;
   if (S >= match.track.length) return '';
   let env = 0;
   for (const o of match.track.obstacles) if (o.s < S + len + 8 && o.s + o.len > S - 8) env |= o.mask;
@@ -204,7 +202,6 @@ function trapTip(card, lane) {
   const freeLanes = (mask) => [0, 1, 2].filter((l) => ((mask >> l) & 0b1001001) !== 0b1001001).length;
   if (after === 511) return 'chiude';
   if (env && freeLanes(after) < freeLanes(env)) return 'stringe';
-  if (card.shape === 'lane' && lane === Math.round(rival.x)) return 'in corsia';
   return '';
 }
 function updateHud(now) {
@@ -227,7 +224,9 @@ function updateHud(now) {
   $('p-rival').style.width = `${(rival.s / L) * 100}%`;
   const gap = me.s - rival.s, fxs = [];
   if (match.t < me.shieldUntil) fxs.push('🛡 Scudo');
-  for (const m of me.mods) fxs.push(m.mult > 1 ? '⚡ Scatto' : '⚓ Zavorra');
+  for (const m of me.mods) if (m.mult > 1) fxs.push('⚡ Buff');
+  if (match.t < me.fogUntil) fxs.push('🌫 Nebbia');
+  if (match.t < me.stunUntil) fxs.push('🌩 Stordito');
   const grade = gradeAt(match.track, me.s);
   if (fallAt(match.track, me.s)) fxs.push('▼ Caduta libera'); else if (grade > 0.01) fxs.push('▲ Salita'); else if (grade < -0.01) fxs.push('▼ Discesa');
   const kmh = Math.round(speedOf(match, me) * 3.6), streak = Math.round((streakOf(match, me) - 1) * 100);
@@ -246,10 +245,17 @@ function flash(color) { fx.flash = 1; fx.flashColor = color; }
 
 function onEvents(events, now) {
   for (const e of events) {
-    if (e.type === 'hit' && e.p === 0) { toast(e.what === 'curva' ? 'Curva mancata!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
+    if (e.type === 'hit' && e.p === 0) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
     else if (e.type === 'hit' && e.p === 1 && CARDS[e.what]) toast('Colpito!', '#e879f9');
     else if (e.type === 'shield' && e.p === 0) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
     else if (e.type === 'leap' && e.p === 0) toast('Giù!', '#7dd3fc');
+    else if (e.type === 'zap') {
+      fx.bolts.push({ p: e.p, lane: e.lane, until: now + 0.35 });
+      if (e.p === 0) { flash('#fde047'); if (e.hit && !e.shield) { toast('Stordito!', '#fde047', 900); navigator.vibrate?.(120); } }
+      else toast(e.shield ? 'Fulmine sullo Scudo' : e.hit ? 'Fulmine a segno!' : 'Fulmine a vuoto', e.hit && !e.shield ? '#fde047' : '#94a3b8');
+    }
+    else if (e.type === 'snowlock' && e.p === 0) { toast('Spostati!', '#bae6fd', 600); navigator.vibrate?.(40); }
+    else if (e.type === 'snowmiss' && e.p === 1) toast('Palla schivata', '#94a3b8');
     else if (e.type === 'turned' && e.p === 0) fx.rot = -e.dir * 0.55;
     else if (e.type === 'card' && e.p === 1) { ui.rivalNote = `Rivale: ${CARDS[e.card].name}`; ui.rivalNoteT = now + 1.6; if (CARDS[e.card].family === 'trap') navigator.vibrate?.(20); }
     else if (e.type === 'dead') { toast(e.p === 0 ? 'Eliminato!' : 'Rivale eliminato!', e.p === 0 ? '#f43f5e' : '#5eead4', 1500); flash('#f43f5e'); }
@@ -417,6 +423,12 @@ function drawSegment(m, a, b, s, turn) {
     const rel = (q.ya + q.yb) / 2 - base;
     const col = q.yb > q.ya + 0.01 ? (odd ? '#3f6212' : '#4d7c0f') : rel > 0.05 ? shade(tint, 1.45) : rel < -0.05 ? shade(tint, 0.6) : tint; // verde: scivolo
     quad([proj(x0(q.l), q.ya, a), proj(x1(q.l), q.ya, a), proj(x1(q.l), q.yb, bb), proj(x0(q.l), q.yb, bb)], col);
+    const zone = zoneAt(track, q.l, m + SEG / 2);
+    if (zone) { // striscia veloce: azzurra con le frecce; terreno lento: fango
+      const fast = zone.mult > 1, X = laneX(q.l), w = LANE_W * 0.46;
+      quad([proj(X - w, q.ya, a), proj(X + w, q.ya, a), proj(X + w, q.yb, bb), proj(X - w, q.yb, bb)], fast ? (odd ? '#0891b2' : '#06b6d4') : (odd ? '#713f12' : '#854d0e'));
+      if (fast && m - s > a) { const d = m - s, p0 = proj(X - w * 0.7, q.ya, d), p1 = proj(X, q.ya, d + 1.6), p2 = proj(X + w * 0.7, q.ya, d); ctx.strokeStyle = '#ecfeff'; ctx.lineWidth = Math.max(1.5, p0.k * 0.1); ctx.lineJoin = 'round'; ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+    }
   }
   // pareti fra piani diversi: si vede solo quella rivolta verso la visuale
   const out = { ya: base, yb: base };
@@ -485,6 +497,8 @@ function render(now, dtReal) {
   // oltre il bordo non si vede finché non ci si butta; in caduta il terreno compare solo alla fine
   if (fz) far = Math.min(far, fallLeft + FAR * (1 - fallK));
   else if (nextFall) far = Math.min(far, nextFall.s - s);
+  const fog = match.t < me.fogUntil ? clamp(Math.min(match.t - (me.fogUntil - CARDS.nebbia.duration), me.fogUntil - match.t) / 0.4, 0, 1) : 0;
+  if (fog > 0) far = Math.min(far, CARDS.nebbia.dist + (FAR - CARDS.nebbia.dist) * (1 - fog));
   const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
   const zoneTurn = turn && !me.turned ? turn : null;
   for (let m = Math.floor((s + near) / SEG) * SEG; m < s + far; m += SEG) {
@@ -529,10 +543,39 @@ function render(now, dtReal) {
       quad([proj(x0, 0, fd + j), proj(x1, 0, fd + j), proj(x1, 0, fd + j + 1), proj(x0, 0, fd + j + 1)], (i + j) % 2 ? '#fff' : '#111');
     }
   }) });
+  // palla di neve su di me: un bersaglio a terra che mi segue, poi si ferma su una corsia e la palla cade
+  for (const k of match.strikes) {
+    if (k.target !== 0) continue;
+    const locked = k.lane !== null, X = laneX(locked ? k.lane : ease(me.x)), fallT = locked ? clamp((match.t - k.lockAt) / (k.hitAt - k.lockAt), 0, 1) : 0;
+    items.push({ d: 0.9, draw: () => lifted(levelAt(track, locked ? k.lane : Math.round(me.x), s), () => {
+      const c = proj(X, 0, 0.9), rr = c.k * (0.75 - 0.2 * fallT);
+      ctx.strokeStyle = locked ? '#f43f5e' : '#bae6fd'; ctx.lineWidth = Math.max(2, c.k * 0.07); ctx.setLineDash(locked ? [] : [c.k * 0.2, c.k * 0.14]);
+      ctx.beginPath(); ctx.ellipse(c.x, c.y, rr, rr * 0.36, 0, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = locked ? '#f43f5e33' : '#bae6fd22'; ctx.fill();
+      const b = proj(X, 1 + 7 * (1 - fallT * fallT), 0.9), br = b.k * 0.5;
+      ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(b.x, b.y, br, 0, 7); ctx.fill();
+      ctx.fillStyle = '#bae6fd'; ctx.beginPath(); ctx.arc(b.x - br * 0.25, b.y - br * 0.25, br * 0.45, 0, 7); ctx.fill();
+    }) });
+  }
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.draw();
+  if (fog > 0) { // nebbia: oltre i 15 metri non si vede niente
+    const y0 = proj(0, 0, CARDS.nebbia.dist).y, y1 = proj(0, 0, 5).y, g = ctx.createLinearGradient(0, y0 - 6, 0, y1);
+    g.addColorStop(0, '#cbd5e1'); g.addColorStop(1, '#cbd5e100');
+    ctx.globalAlpha = fog; ctx.fillStyle = '#cbd5e1'; ctx.fillRect(-W, -H, W * 3, H + y0 - 5); ctx.fillStyle = g; ctx.fillRect(-W, y0 - 6, W * 3, y1 - y0 + 6); ctx.globalAlpha = 1;
+  }
+  fx.bolts = fx.bolts.filter((b) => now < b.until);
+  for (const b of fx.bolts) { // fulmine: un istante, in una corsia
+    if (b.p !== 0) continue;
+    const g0 = proj(laneX(b.lane), groundOf(match, me), 0);
+    ctx.strokeStyle = '#fef9c3'; ctx.lineWidth = Math.max(3, g0.k * 0.16); ctx.lineJoin = 'miter'; ctx.shadowColor = '#fde047'; ctx.shadowBlur = 18;
+    ctx.beginPath(); ctx.moveTo(g0.x + g0.k * 0.5, -10);
+    for (let i = 1; i <= 6; i++) ctx.lineTo(g0.x + (i % 2 ? -1 : 1) * g0.k * 0.28 * (1 - i / 7), g0.y * (i / 6));
+    ctx.stroke(); ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fde04766'; ctx.beginPath(); ctx.ellipse(g0.x, g0.y, g0.k * 0.7, g0.k * 0.25, 0, 0, 7); ctx.fill();
+  }
 
-  if (fallK > 0.3 || me.mods.some((e) => e.mult > 1 && match.t < e.until)) { // scie durante lo Scatto
+  if (fallK > 0.3 || me.mods.some((e) => e.mult > 1 && match.t < e.until)) { // scie durante il Buff e in caduta
     ctx.strokeStyle = '#ffffff66'; ctx.lineWidth = 2;
     for (let i = 0; i < 10; i++) { const x = ((i * 97 + now * 900) % (W * 1.2)) - W * 0.1, y = (i * 53) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (x - W / 2) * 0.12, y + (y - view.horizon) * 0.12); ctx.stroke(); }
   }
@@ -547,6 +590,10 @@ function renderRival() {
   const top = w * 0.12, gridH = w * 0.42, stripH = h - top - gridH - 6, AHEAD = 75, BEHIND = 8;
   const lw = (w - 12) / 3, x0 = 6, yOf = (d) => top + stripH * (1 - (d + BEHIND) / (AHEAD + BEHIND));
   rctx.fillStyle = fallAt(track, r.s) ? '#4a4642' : '#1e293b'; rctx.fillRect(x0, top, lw * 3, stripH);
+  for (const z of track.zones) { // strisce veloci e terreno lento sul suo percorso
+    const d0 = Math.max(-BEHIND, z.s - r.s), d1 = Math.min(AHEAD, z.s + z.len - r.s);
+    if (d1 > d0) { rctx.fillStyle = z.mult > 1 ? '#0891b299' : '#854d0e99'; rctx.fillRect(x0 + lw * z.lane + 1, yOf(d1), lw - 2, yOf(d0) - yOf(d1)); }
+  }
   rctx.strokeStyle = '#ffffff22'; rctx.lineWidth = 1;
   for (let i = 1; i < 3; i++) { rctx.beginPath(); rctx.moveTo(x0 + lw * i, top); rctx.lineTo(x0 + lw * i, top + stripH); rctx.stroke(); }
   const hGrid = (stripH / (AHEAD + BEHIND)) * 9;
@@ -559,13 +606,16 @@ function renderRival() {
   };
   for (const o of track.obstacles) mini(o.mask, o.s - r.s, ENV_COLOR[o.kind], 1);
   for (const tr of match.traps) if (tr.target === 1) mini(tr.mask, tr.s - r.s, tr.lethal ? '#f43f5e' : '#e879f9', match.t >= tr.activeAt ? 1 : 0.5);
-  // dove cadrebbe adesso una tua trappola: 60 metri davanti a lui, nella corsia in cui sei tu
+  // dove cadrebbe adesso una tua Barriera o un tuo Portale
   if (match.runners[0].hand.some((c) => CARDS[c.card].family === 'trap')) {
-    const d = match.cfg.cruise * 3, y = yOf(d) - hGrid, myLane = Math.round(match.runners[0].x);
-    rctx.strokeStyle = '#e879f9'; rctx.lineWidth = 1.5; rctx.setLineDash([3, 2]);
-    rctx.strokeRect(x0 + lw * myLane + 1.5, y, lw - 3, hGrid); rctx.setLineDash([]);
-    rctx.fillStyle = '#e879f955'; rctx.fillRect(x0, y + hGrid, lw * 3, 1);
+    const d = match.cfg.cruise * streakOf(match, r) * 3;
+    if (d < AHEAD) { rctx.strokeStyle = '#e879f9'; rctx.lineWidth = 1.5; rctx.setLineDash([3, 2]); rctx.strokeRect(x0 + 1.5, yOf(d) - hGrid, lw * 3 - 3, hGrid); rctx.setLineDash([]); }
   }
+  for (const k of match.strikes) if (k.target === 1) { // la tua palla di neve su di lui
+    const lx = x0 + lw * ((k.lane ?? r.x) + 0.5);
+    rctx.strokeStyle = k.lane === null ? '#bae6fd' : '#f43f5e'; rctx.lineWidth = 2; rctx.beginPath(); rctx.arc(lx, yOf(0), lw * 0.45, 0, 7); rctx.stroke();
+  }
+  for (const b of fx.bolts) if (b.p === 1) { rctx.fillStyle = '#fde047cc'; rctx.fillRect(x0 + lw * b.lane + 1, top, lw - 2, stripH); }
   const turn = track.turns[r.turnIdx];
   if (turn && turn.s - r.s < AHEAD) { const y = yOf(turn.s - r.s); rctx.fillStyle = '#fde047'; rctx.fillRect(x0, y - 2, lw * 3, 3); rctx.font = `900 ${lw * 0.6}px system-ui`; rctx.textAlign = 'center'; rctx.fillText(turn.dir > 0 ? '»' : '«', x0 + lw * 1.5, y - 4); }
   if (track.length - r.s < AHEAD) { rctx.fillStyle = '#fff'; rctx.fillRect(x0, yOf(track.length - r.s) - 2, lw * 3, 3); }

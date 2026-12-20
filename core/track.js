@@ -12,7 +12,7 @@ export const KIND_MASK = {
 
 // scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
 export function buildTrack({ id, name, length, items, scale = 1 }) {
-  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [], falls = [];
+  const obstacles = [], ramps = [], turns = [], slopes = [], steps = [], cliffs = [], falls = [], zones = [];
   length *= scale;
   for (const raw of items) {
     const it = { ...raw, s: raw.s * scale };
@@ -20,6 +20,7 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
     else if (it.kind === 'slope') slopes.push({ s: it.s, len: it.len * scale, grade: it.grade });
     else if (it.kind === 'cliff') cliffs.push({ s: it.s, drop: it.drop });
     else if (it.kind === 'fall') falls.push({ s: it.s, len: it.len * scale });
+    else if (it.kind === 'strip') for (const lane of it.lanes) zones.push({ s: it.s, len: it.len * scale, lane, mult: it.mult });
     else if (it.kind === 'step') for (const lane of it.lanes) steps.push({ s: it.s, len: it.len * scale, lane, level: it.level });
     else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
@@ -29,10 +30,17 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
   obstacles.sort((a, b) => a.s - b.s);
   turns.sort((a, b) => a.s - b.s);
   slopes.sort((a, b) => a.s - b.s);
-  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, falls, heights: [0] };
+  const track = { id, name, length, obstacles, ramps, turns, slopes, steps, cliffs, falls, zones, heights: [0] };
   // Quota del terreno, un campione al metro (la pendenza è dolce: basta il metodo dei trapezi).
   for (let i = 1; i <= Math.ceil(length) + 1; i++) track.heights.push(track.heights[i - 1] + (gradeAt(track, i - 1) + gradeAt(track, i)) / 2);
   return track;
+}
+
+// Strisce di corsia: un tratto di una corsia che cambia la velocità di chi ci corre sopra (mult > 1 striscia veloce,
+// mult < 1 terreno lento). In aria non contano.
+export function zoneAt(track, lane, s) {
+  for (const z of track.zones) if (z.lane === lane && s >= z.s && s < z.s + z.len) return z;
+  return null;
 }
 
 // Il tratto di caduta libera che contiene s, oppure null.
@@ -83,54 +91,74 @@ export function checkTrack(track, cfg) {
   return problems;
 }
 
-// Pista campione: 1200 m. Tre corsie, rampe, strettoie, una salita, una discesa, una caduta libera e corsie a livelli.
-// Per ora è un rettilineo: le curve (doppio swipe) restano nelle regole ma non su questa pista.
+// Pista campione: 2400 m in quattro sezioni, ognuna con la sua idea e un po' di respiro prima della successiva.
+// Le distanze fra gli ostacoli crescono lungo la pista, perché chi non urta va sempre più forte.
+// Regola: niente ostacoli subito dopo un dosso o un atterraggio (il punto cieco sorprende, non punisce).
+const FAST = 1.3, SLOW = 0.7;
 export const SAMPLE_TRACK = buildTrack({
-  id: 'campione-1',
+  id: 'campione-2',
   name: 'Pista campione',
-  length: 600,
-  scale: 2,
+  length: 2400,
   items: [
-    { s: 195, kind: 'slope', len: 55, grade: 0.2 }, // salita: dal metro 390 al 500, il dosso nasconde ciò che segue
-    { s: 400, kind: 'slope', len: 60, grade: -0.2 }, // discesa: dal metro 800 al 920, non si vede finché non ci si affaccia
-    // livelli (metri 280-330): sinistra rialzata con una barriera sopra, destra ribassata con un portale dentro, al centro un muro
-    { s: 140, kind: 'step', len: 25, lanes: [0], level: 1 },
-    { s: 140, kind: 'step', len: 25, lanes: [2], level: -1 },
-    { s: 158, kind: 'wall', lanes: [1] },
-    { s: 159, kind: 'low', lanes: [0] },
-    { s: 159, kind: 'high', lanes: [2] },
-    // caduta libera (metri 620-710): dal bordo ci si lancia, si precipita schivando, a terra si continua a correre
-    { s: 310, kind: 'fall', len: 45 },
-    { s: 329, kind: 'wall', lanes: [1] },
-    { s: 342, kind: 'wall', lanes: [0, 2] },
-    // centro rialzato (metri 1000-1050) con una barriera sopra
-    { s: 500, kind: 'step', len: 25, lanes: [1], level: 1 },
-    { s: 514, kind: 'low', lanes: [1] },
-    { s: 40, kind: 'low', lanes: [1] },
-    { s: 60, kind: 'wall', lanes: [0] },
-    { s: 80, kind: 'high', lanes: [1] },
-    { s: 100, kind: 'low', lanes: [0, 1, 2] },
-    { s: 125, kind: 'wall', lanes: [0, 2] }, // strettoia: resta solo il centro...
-    { s: 125, kind: 'high', lanes: [1] }, // ...e solo in scivolata
-    { s: 185, kind: 'ramp', lane: 1 },
-    { s: 190, kind: 'low', lanes: [1] }, // la rampa la scavalca
-    { s: 215, kind: 'wall', lanes: [1, 2] },
-    { s: 240, kind: 'high', lanes: [0, 1, 2] },
-    { s: 262, kind: 'low', lanes: [0] },
-    { s: 262, kind: 'wall', lanes: [1] },
-    { s: 285, kind: 'low', lanes: [0, 1, 2] },
-    { s: 300, kind: 'high', lanes: [0, 1] },
-    { s: 300, kind: 'wall', lanes: [2] },
-    { s: 390, kind: 'ramp', lane: 0 },
-    { s: 395, kind: 'low', lanes: [0] },
-    { s: 410, kind: 'wall', lanes: [1] },
-    { s: 430, kind: 'high', lanes: [0, 1, 2] },
-    { s: 450, kind: 'low', lanes: [0, 1, 2] },
-    { s: 470, kind: 'wall', lanes: [0, 1] },
-    { s: 490, kind: 'wall', lanes: [1, 2] },
-    { s: 540, kind: 'wall', lanes: [0, 2] },
-    { s: 540, kind: 'high', lanes: [1] },
-    { s: 560, kind: 'low', lanes: [0, 1, 2] },
-    { s: 580, kind: 'wall', lanes: [1] },
+    // ── 1. Riscaldamento (0-560): i tre ostacoli, il "salta e giù", la prima striscia veloce, il primo terreno lento
+    { s: 60, kind: 'low', lanes: [1] },
+    { s: 95, kind: 'wall', lanes: [0] },
+    { s: 130, kind: 'high', lanes: [1] },
+    { s: 170, kind: 'low', lanes: [0, 1, 2] },
+    { s: 215, kind: 'low', lanes: [0, 1, 2] }, // salta e giù: barriera...
+    { s: 235, kind: 'high', lanes: [0, 1, 2] }, // ...e subito portale
+    { s: 265, kind: 'strip', len: 75, lanes: [0], mult: FAST }, // striscia veloce a sinistra, con una barriera in mezzo
+    { s: 300, kind: 'low', lanes: [0] },
+    { s: 360, kind: 'wall', lanes: [1, 2] },
+    { s: 405, kind: 'wall', lanes: [0, 2] }, // strettoia: resta il centro, in scivolata
+    { s: 405, kind: 'high', lanes: [1] },
+    { s: 440, kind: 'strip', len: 60, lanes: [0, 1], mult: SLOW }, // terreno lento a sinistra e al centro...
+    { s: 470, kind: 'low', lanes: [2] }, // ...la destra è pulita ma ha una barriera
+    { s: 530, kind: 'low', lanes: [0, 1, 2] },
+
+    // ── 2. Salita e livelli (600-1160)
+    { s: 600, kind: 'slope', len: 160, grade: 0.3 },
+    { s: 655, kind: 'wall', lanes: [1] },
+    { s: 705, kind: 'high', lanes: [0, 2] },
+    // dopo il dosso (760) niente fino a 830; poi sinistra rialzata con striscia veloce, destra ribassata, muro al centro
+    { s: 820, kind: 'step', len: 90, lanes: [0], level: 1 },
+    { s: 820, kind: 'step', len: 90, lanes: [2], level: -1 },
+    { s: 832, kind: 'strip', len: 70, lanes: [0], mult: FAST },
+    { s: 862, kind: 'wall', lanes: [1] },
+    { s: 874, kind: 'low', lanes: [0] },
+    { s: 874, kind: 'high', lanes: [2] },
+    { s: 950, kind: 'low', lanes: [0, 1, 2] }, // salta e giù
+    { s: 975, kind: 'high', lanes: [0, 1, 2] },
+    // centro rialzato con striscia veloce; ai lati terreno lento
+    { s: 1020, kind: 'step', len: 80, lanes: [1], level: 1 },
+    { s: 1030, kind: 'strip', len: 65, lanes: [1], mult: FAST },
+    { s: 1030, kind: 'strip', len: 65, lanes: [0, 2], mult: SLOW },
+    { s: 1068, kind: 'low', lanes: [1] },
+    { s: 1130, kind: 'wall', lanes: [0, 1] },
+
+    // ── 3. Caduta libera (1200-1350): dal bordo ci si lancia, si precipita schivando, a terra si continua a correre
+    { s: 1200, kind: 'fall', len: 150 },
+    { s: 1262, kind: 'wall', lanes: [1] },
+    { s: 1310, kind: 'wall', lanes: [0, 2] },
+
+    // ── 4. Discesa finale (1400-2400): si va fortissimo, gli spazi sono larghi
+    { s: 1420, kind: 'low', lanes: [1] },
+    { s: 1470, kind: 'wall', lanes: [0] },
+    { s: 1500, kind: 'slope', len: 180, grade: -0.3 },
+    { s: 1565, kind: 'wall', lanes: [1, 2] },
+    { s: 1630, kind: 'low', lanes: [0, 1, 2] },
+    { s: 1720, kind: 'strip', len: 90, lanes: [1], mult: FAST }, // striscia veloce al centro, interrotta da un muro
+    { s: 1765, kind: 'wall', lanes: [1] },
+    { s: 1840, kind: 'high', lanes: [0, 1, 2] },
+    { s: 1900, kind: 'wall', lanes: [0, 2] },
+    { s: 1900, kind: 'low', lanes: [1] },
+    { s: 1955, kind: 'strip', len: 60, lanes: [1, 2], mult: SLOW },
+    { s: 1985, kind: 'high', lanes: [0] },
+    { s: 2050, kind: 'low', lanes: [0, 1, 2] }, // salta e giù, a tutta velocità
+    { s: 2090, kind: 'high', lanes: [0, 1, 2] },
+    { s: 2140, kind: 'slope', len: 80, grade: 0.3 }, // l'ultimo dosso
+    { s: 2178, kind: 'wall', lanes: [1] },
+    { s: 2275, kind: 'wall', lanes: [0, 1] },
+    { s: 2330, kind: 'low', lanes: [0, 1, 2] },
   ],
 });

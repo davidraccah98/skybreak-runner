@@ -2,12 +2,12 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.8',
+  version: 'runner-0.9',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
-  cruise: 20, // velocità di crociera, m/s (1200 m in 60 secondi, senza contare slancio e pendenze)
+  cruise: 25, // velocità di crociera, m/s (90 km/h)
 
   // Slancio: finché non si urta nulla la velocità cresce piano, fino a max dopo time secondi. Un urto la riporta a 1.
-  streak: { max: 1.5, time: 60 },
+  streak: { max: 2.5, time: 60 },
   // Pendenze: moltiplicatore = 1 − k × pendenza. Con k 1,5 una salita al 20% toglie il 30%, una discesa lo aggiunge.
   slope: { k: 1.5 },
   // Caduta libera: un tratto in cui si precipita. Le regole restano le stesse (tre corsie, salto, scivolata, ostacoli),

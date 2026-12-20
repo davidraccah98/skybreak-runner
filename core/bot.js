@@ -18,14 +18,24 @@ export function botActions(state, p, bot) {
   const zone = inTurnZone(state, r);
 
   if (!isStunned(state, r)) {
+    // palla di neve fissata sulla mia corsia: mi sposto (se me ne accorgo)
+    let dodging = false;
+    for (const k of state.strikes) {
+      if (k.target !== p || k.lane === null || k.lane !== r.lane) continue;
+      if (!bot.seen.has(`k${k.id}`)) bot.seen.set(`k${k.id}`, rnd(bot) < bot.err ? 'miss' : 'see');
+      if (bot.seen.get(`k${k.id}`) !== 'see') continue;
+      const to = [r.lane - 1, r.lane + 1].filter((l) => l >= 0 && l <= 2 && levelAt(track, l, r.s) <= r.y + cfg.climb);
+      if (to.length) { out.push({ type: 'lane', dir: to[Math.floor(rnd(bot) * to.length)] - r.lane }); dodging = true; }
+    }
+    const look = state.t < r.fogUntil ? Math.min(v * 1.8, 15) : v * 1.8; // nella nebbia vede poco anche lui
     if (zone && state.t >= bot.nextSwipeT && r.s >= track.turns[r.turnIdx].s - cfg.turn.zone + 2) {
       out.push({ type: 'lane', dir: track.turns[r.turnIdx].dir });
       bot.nextSwipeT = state.t + 0.12;
     }
 
     const hazards = [];
-    for (const o of track.obstacles) if (o.s + o.len > r.s && o.s >= r.clearS && o.s - r.s < v * 1.8) hazards.push(o);
-    for (const tr of state.traps) if (tr.target === p && tr.s + tr.len > r.s && tr.s - r.s < v * 1.8) hazards.push(tr);
+    for (const o of track.obstacles) if (o.s + o.len > r.s && o.s >= r.clearS && o.s - r.s < look) hazards.push(o);
+    for (const tr of state.traps) if (tr.target === p && tr.s + tr.len > r.s && tr.s - r.s < look) hazards.push(tr);
     hazards.sort((a, b) => a.s - b.s);
     const first = hazards[0];
     if (first) {
@@ -46,7 +56,7 @@ export function botActions(state, p, bot) {
           const slot = r.hand.findIndex((c) => c.card === 'scudo');
           if (slot >= 0 && r.mana >= CARDS.scudo.cost && state.t >= r.shieldUntil && dist < v * 1.2) out.push({ type: 'card', slot });
         } else {
-          if (best.lane !== r.lane) out.push({ type: 'lane', dir: Math.sign(best.lane - r.lane) });
+          if (best.lane !== r.lane && !dodging) out.push({ type: 'lane', dir: Math.sign(best.lane - r.lane) });
           if (best.row === 0 && !air && dist <= v * 0.15 + 0.3) out.push({ type: 'jump' });
           if (best.row === 2 && dist <= v * 0.12 + 0.3) {
             if (air) { if (!r.fastFall) out.push({ type: 'slide' }); }
@@ -64,7 +74,7 @@ export function botActions(state, p, bot) {
     r.hand.forEach((c, slot) => {
       const card = CARDS[c.card];
       if (card.family === 'defense' || r.mana < card.cost + keep) return;
-      if (card.family === 'trap' && rival.s + cfg.cruise * card.lead >= track.length) return;
+      if (card.family === 'trap' && rival.s + cfg.cruise * 2.5 * card.lead >= track.length) return;
       options.push({ slot, card });
     });
     if (options.length) {

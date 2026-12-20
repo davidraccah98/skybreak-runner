@@ -3,7 +3,7 @@
 
 import { CARDS, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
-import { gradeAt, levelAt, fallAt } from './track.js';
+import { gradeAt, levelAt, fallAt, zoneAt } from './track.js';
 
 const EPS = 1e-9;
 
@@ -22,7 +22,7 @@ function makeRunner(id, deck, seed, cfg, deal) {
   const r = {
     id, rs: seed | 0,
     s: 0, lane: 1, x: 1, y: 0, vy: 0, slideT: 0, fastFall: false, slideOnLand: false,
-    jumpBuf: -1, mods: [], hitAt: -1, streakFrom: 0, clearS: -1, shieldUntil: -1,
+    jumpBuf: -1, mods: [], hitAt: -1, streakFrom: 0, stunUntil: -1, fogUntil: -1, clearS: -1, shieldUntil: -1,
     turnIdx: 0, turnSwipes: 0, turned: false,
     mana: cfg.manaStart, hand: [], reserve: [],
     finished: null, dead: false,
@@ -49,7 +49,7 @@ export function createMatch({ track, decks, seed = 1, config = {}, deal = null }
   return {
     cfg, track, seed, tick: 0, t: 0, over: false, winner: null,
     runners: [makeRunner(0, decks[0], seed * 7919 + 1, cfg, deal?.[0]), makeRunner(1, decks[1], seed * 104729 + 2, cfg, deal?.[1])],
-    traps: [], nextId: 1, events: [], log: [],
+    traps: [], strikes: [], nextId: 1, events: [], log: [],
   };
 }
 
@@ -64,6 +64,8 @@ export function speedParts(state, r) {
   const { cfg } = state;
   let base = cfg.cruise * (1 - cfg.slope.k * gradeAt(state.track, r.s));
   if (fallAt(state.track, r.s)) base *= cfg.fall.mult;
+  const zone = zoneAt(state.track, Math.round(r.x), r.s);
+  if (zone && !airborne(state, r)) base *= zone.mult;
   let up = 1, down = 1, hit = 1;
   for (const e of r.mods) if (state.t < e.until) { if (e.mult > 1) up *= e.mult; else down *= e.mult; } // PROVA: più copie si moltiplicano
   if (r.hitAt >= 0) {
@@ -77,7 +79,7 @@ export function speedOf(state, r) {
   return q.base * q.streak * q.hit * q.down * q.up;
 }
 
-export const isStunned = (state, r) => r.hitAt >= 0 && state.t < r.hitAt + state.cfg.hit.stun;
+export const isStunned = (state, r) => (r.hitAt >= 0 && state.t < r.hitAt + state.cfg.hit.stun) || state.t < r.stunUntil;
 export const inTurnZone = (state, r) => {
   const turn = state.track.turns[r.turnIdx];
   return !!turn && !r.turned && r.s >= turn.s - state.cfg.turn.zone && r.s < turn.s;
@@ -142,13 +144,22 @@ function playCard(state, p, slot) {
   const lane = Math.round(r.x); // la mira: la corsia in cui si trova chi gioca la carta
 
   if (card.family === 'trap') {
-    // Posizione = posizione del rivale al lancio + velocità di crociera × anticipo. Poi non insegue.
-    const s = rival.s + cfg.cruise * card.lead;
+    // Posizione = posizione del rivale al lancio + velocità di crociera × slancio del rivale × anticipo. Poi non insegue.
+    // Conta lo slancio (chi va forte la trova più lontano) ma non le carte né gli urti del momento.
+    const s = rival.s + cfg.cruise * streakOf(state, rival) * card.lead;
     if (s >= track.length && cfg.trapBeyondFinish === 'block') return { ok: false, reason: 'oltre il traguardo' };
     state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s, len: card.len ?? cfg.trapLen, kind: card.kind, lane: card.shape === 'lane' ? lane : null, mask: cardMask(card, lane), lethal: !!card.lethal, castAt: state.t, activeAt: state.t + card.arm });
   } else if (card.family === 'boost') r.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
-  else if (card.family === 'penalty') rival.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
   else if (card.family === 'defense') r.shieldUntil = state.t + card.duration; // PROVA: una seconda copia rinnova la durata
+  else if (card.family === 'dash') { r.s += card.dist; r.clearS = r.s; } // PROVA: attraversa ciò che c'è in quei metri
+  else if (card.family === 'fog') rival.fogUntil = state.t + card.duration;
+  else if (card.family === 'snow') state.strikes.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, castAt: state.t, lockAt: state.t + card.follow, hitAt: state.t + card.follow + card.fall, lane: null });
+  else if (card.family === 'zap') {
+    const zapLane = Math.floor(rnd(r) * 3), hit = Math.round(rival.x) === zapLane, shield = hit && state.t < rival.shieldUntil;
+    if (shield) { rival.shieldUntil = -1; rival.stats.shieldsUsed++; }
+    else if (hit) rival.stunUntil = state.t + card.stun; // PROVA: stordito non perde velocità né slancio, ma non può schivare
+    emit(state, 'zap', 1 - p, { lane: zapLane, hit, shield });
+  }
 
   r.mana -= card.cost; r.stats.cardsPlayed++; r.stats.manaSpent += card.cost;
   // Pesca: una delle tre copie in riserva entra nello spazio liberato, poi la copia giocata va in riserva.
@@ -272,6 +283,17 @@ export function step(state) {
   stepRunner(state, 0);
   stepRunner(state, 1);
   state.traps = state.traps.filter((tr) => tr.s + tr.len > state.runners[tr.target].s);
+  // Palle di neve: seguono il bersaglio, poi si fissano sulla sua corsia e cadono. Chi è ancora lì viene colpito.
+  for (const k of state.strikes) {
+    const r = state.runners[k.target];
+    if (k.lane === null && state.t >= k.lockAt) { k.lane = Math.round(r.x); emit(state, 'snowlock', k.target, { lane: k.lane }); }
+    if (state.t < k.hitAt) continue;
+    k.done = true;
+    if (r.dead || r.finished !== null || Math.round(r.x) !== k.lane) { emit(state, 'snowmiss', k.target); continue; }
+    if (state.t < r.shieldUntil) { r.shieldUntil = -1; r.stats.shieldsUsed++; emit(state, 'shield', k.target, { lethal: false }); }
+    else ordinaryHit(state, r, k.target, r.s - state.cfg.hit.skip, k.card);
+  }
+  if (state.strikes.length) state.strikes = state.strikes.filter((k) => !k.done);
 
   const [a, b] = state.runners;
   let winner = null;

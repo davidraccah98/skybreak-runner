@@ -1,37 +1,36 @@
-// Carte DI PROVA. Non sono il catalogo ufficiale: servono a provare comandi, pesca e Mana.
-// Ogni carta si gioca con un tocco. Le trappole usano gli stessi tre ostacoli della pista:
-//   Barriera (si salta), Portale (si passa in scivolata), Muro (si cambia corsia).
+// Mazzo di carte versione 2 (David, 20 dicembre). Carte DI PROVA: costi e durate sono numeri di partenza.
+// Ogni carta si gioca con un tocco e nessuna si mira.
 //
-// shape: 'lane' = occupa una corsia, e cade nella corsia in cui si trova chi la gioca
-//        'wide' = occupa tutte e tre le corsie, nessuna mira
-//        'none' = effetto diretto, nessuna posizione
-// rows: le altezze chiuse (0 = Salto, 1 = Corsa, 2 = Scivolata)
-// lead: anticipo nominale in secondi (posizione = posizione del rivale + velocità di crociera × lead)
-// arm: secondi fra il lancio e l'attivazione (prima la trappola è visibile ma innocua)
+// family: 'boost'   più velocità per un po'
+//         'defense' annulla il prossimo colpo (ostacolo, palla di neve, fulmine)
+//         'dash'    porta subito avanti di dist metri, attraverso quello che c'è in mezzo
+//         'fog'     il rivale non vede oltre dist metri per duration secondi
+//         'snow'    segue il rivale per follow secondi, poi cade nella corsia in cui si trova: ha fall secondi per spostarsi
+//         'trap'    un ostacolo su tutte e tre le corsie, lead secondi davanti al rivale; arm = secondi prima che sia attivo
+//         'zap'     un fulmine in una corsia a caso: se è quella del rivale, per stun secondi non può dare comandi di corsa
+// rows: le altezze chiuse da una trappola (0 = Salto, 1 = Corsa, 2 = Scivolata)
 
 export const CARDS = {
-  barriera: { id: 'barriera', name: 'Barriera', family: 'trap', cost: 3, shape: 'lane', rows: [1, 2], kind: 'low', lead: 3, arm: 0.4,
-    text: 'Nella tua corsia. Il rivale deve saltare.' },
-  portale: { id: 'portale', name: 'Portale', family: 'trap', cost: 3, shape: 'lane', rows: [0, 1], kind: 'high', lead: 3, arm: 0.4,
-    text: 'Nella tua corsia. Il rivale deve scivolare.' },
-  muro: { id: 'muro', name: 'Muro', family: 'trap', cost: 4, shape: 'lane', rows: [0, 1, 2], kind: 'wall', len: 6, lead: 3, arm: 0.6,
-    text: 'Nella tua corsia. Il rivale deve spostarsi.' },
-  barrieraLarga: { id: 'barrieraLarga', name: 'Barriera larga', family: 'trap', cost: 5, shape: 'wide', rows: [1, 2], kind: 'low', lead: 3, arm: 0.6,
-    text: 'Tre corsie. Il rivale deve saltare.' },
-  portaleLargo: { id: 'portaleLargo', name: 'Portale largo', family: 'trap', cost: 5, shape: 'wide', rows: [0, 1], kind: 'high', lead: 3, arm: 0.6,
-    text: 'Tre corsie. Il rivale deve scivolare.' },
-  mina: { id: 'mina', name: 'Mina', family: 'trap', cost: 8, shape: 'lane', rows: [1, 2], kind: 'low', lead: 4, arm: 1.0, lethal: true,
-    text: 'Letale. Nella tua corsia, si salta. Preavviso lungo.' },
-  scatto: { id: 'scatto', name: 'Scatto', family: 'boost', cost: 4, shape: 'none', mult: 1.5, duration: 2.5,
+  buff: { id: 'buff', name: 'Buff di velocità', family: 'boost', cost: 4, mult: 1.5, duration: 2.5,
     text: '+50% di velocità per 2,5 s.' },
-  zavorra: { id: 'zavorra', name: 'Zavorra', family: 'penalty', cost: 4, shape: 'none', mult: 0.65, duration: 2.5,
-    text: 'Il rivale rallenta del 35% per 2,5 s.' },
-  scudo: { id: 'scudo', name: 'Scudo', family: 'defense', cost: 3, shape: 'none', duration: 4,
-    text: 'Annulla il prossimo urto entro 4 s.' },
+  scudo: { id: 'scudo', name: 'Scudo', family: 'defense', cost: 3, duration: 4,
+    text: 'Annulla il prossimo colpo entro 4 s.' },
+  scatto: { id: 'scatto', name: 'Scatto', family: 'dash', cost: 3, dist: 10,
+    text: 'Ti porta 10 metri avanti, attraverso quello che c\'è in mezzo.' },
+  nebbia: { id: 'nebbia', name: 'Nebbia', family: 'fog', cost: 4, duration: 4, dist: 15,
+    text: 'Per 4 s il rivale non vede oltre 15 metri.' },
+  palla: { id: 'palla', name: 'Palla di neve', family: 'snow', cost: 4, follow: 1.2, fall: 0.9,
+    text: 'Lo segue, poi cade nella sua corsia: ha un attimo per spostarsi.' },
+  barriera: { id: 'barriera', name: 'Barriera', family: 'trap', cost: 3, shape: 'wide', rows: [1, 2], kind: 'low', lead: 3, arm: 0.5,
+    text: 'Tre corsie. Il rivale deve saltare.' },
+  portale: { id: 'portale', name: 'Portale', family: 'trap', cost: 3, shape: 'wide', rows: [0, 1], kind: 'high', lead: 3, arm: 0.5,
+    text: 'Tre corsie. Il rivale deve scivolare.' },
+  zap: { id: 'zap', name: 'Zap', family: 'zap', cost: 2, stun: 1.0,
+    text: 'Un fulmine in una corsia a caso. Se è la sua, resta stordito 1 s.' },
 };
 
 export const CARD_IDS = Object.keys(CARDS);
-export const DEFAULT_DECK = ['barriera', 'barriera', 'portale', 'muro', 'scatto', 'scudo'];
+export const DEFAULT_DECK = ['barriera', 'portale', 'palla', 'zap', 'scatto', 'scudo'];
 
 // Le nove caselle: riga 0 = Salto, 1 = Corsa, 2 = Scivolata; colonna 0 = sinistra, 1 = centro, 2 = destra.
 // Indice della casella = riga × 3 + colonna. Una maschera ha un bit per casella.
