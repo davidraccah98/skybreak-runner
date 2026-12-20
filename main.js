@@ -100,12 +100,17 @@ function finish() {
   const f = (r) => (r.dead ? 'eliminato' : r.finished !== null ? `${r.finished.toFixed(2)} s` : `${Math.floor(r.s)} m`);
   $('end-title').innerHTML = w === 0 ? 'Hai <span>vinto</span>' : w === 1 ? 'Hai perso' : 'Parità';
   $('end-sub').textContent = me.dead ? 'Eliminato da una carta letale.' : rival.dead ? 'Rivale eliminato da una carta letale.' : 'Primo al traguardo.';
+  const lost = (r) => Math.round(r.stats.mHit + r.stats.mStreak);
   const rows = [
     ['Tu', f(me)], ['Rivale', f(rival)],
     ['Urti (tu · rivale)', `${me.stats.hits} · ${rival.stats.hits}`],
-    ['Curve mancate', me.stats.turnsMissed],
+    ['Metri persi negli urti', `${lost(me)} · ${lost(rival)}`],
+    ['— di cui slancio azzerato', `${Math.round(me.stats.mStreak)} · ${Math.round(rival.stats.mStreak)}`],
+    ['Metri guadagnati con lo Scatto', `${Math.round(me.stats.mBoost)} · ${Math.round(rival.stats.mBoost)}`],
+    ['Metri persi sotto Zavorra', `${Math.round(me.stats.mPenalty)} · ${Math.round(rival.stats.mPenalty)}`],
     ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
-    ['Mana speso', me.stats.manaSpent],
+    ['Mana speso (tu · rivale)', `${me.stats.manaSpent} · ${rival.stats.manaSpent}`],
+    ['Mazzo del rivale', rivalDeck.map((c) => CARDS[c].name).join(', ')],
     ['Carte rifiutate', ui.refused],
     ['Swipe di corsa', ui.swipes],
     ['Seme · versione', `${match.seed} · ${match.cfg.version}`],

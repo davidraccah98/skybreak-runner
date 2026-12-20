@@ -26,7 +26,9 @@ function makeRunner(id, deck, seed, cfg, deal) {
     turnIdx: 0, turnSwipes: 0, turned: false,
     mana: cfg.manaStart, hand: [], reserve: [],
     finished: null, dead: false,
-    stats: { hits: 0, turnsMissed: 0, cardsPlayed: 0, manaSpent: 0, shieldsUsed: 0 },
+    // gli ultimi quattro sono metri: persi per lo slancio azzerato, persi nel rallentamento dopo un urto,
+    // persi sotto Zavorra, guadagnati con lo Scatto. Velocità senza urti né carte − persi + guadagnati = velocità reale.
+    stats: { hits: 0, turnsMissed: 0, cardsPlayed: 0, manaSpent: 0, shieldsUsed: 0, mStreak: 0, mHit: 0, mPenalty: 0, mBoost: 0 },
   };
   if (deal) { r.hand = deal.hand.map((uid) => copies.find((c) => c.uid === uid)); r.reserve = deal.reserve.map((uid) => copies.find((c) => c.uid === uid)); }
   else {
@@ -57,16 +59,22 @@ export function streakOf(state, r) {
   return 1 + (max - 1) * Math.min(1, Math.max(0, state.t - r.streakFrom) / time);
 }
 
-export function speedOf(state, r) {
+// Le parti della velocità: terreno (crociera, pendenza, caduta), slancio, rallentamento da urto, carte.
+export function speedParts(state, r) {
   const { cfg } = state;
-  let m = streakOf(state, r) * (1 - cfg.slope.k * gradeAt(state.track, r.s));
-  if (fallAt(state.track, r.s)) m *= cfg.fall.mult;
-  for (const e of r.mods) if (state.t < e.until) m *= e.mult; // PROVA: più copie si moltiplicano
+  let base = cfg.cruise * (1 - cfg.slope.k * gradeAt(state.track, r.s));
+  if (fallAt(state.track, r.s)) base *= cfg.fall.mult;
+  let up = 1, down = 1, hit = 1;
+  for (const e of r.mods) if (state.t < e.until) { if (e.mult > 1) up *= e.mult; else down *= e.mult; } // PROVA: più copie si moltiplicano
   if (r.hitAt >= 0) {
     const k = (state.t - r.hitAt - cfg.hit.stun) / cfg.hit.recover;
-    m *= k <= 0 ? cfg.hit.slow : k >= 1 ? 1 : cfg.hit.slow + (1 - cfg.hit.slow) * k;
+    hit = k <= 0 ? cfg.hit.slow : k >= 1 ? 1 : cfg.hit.slow + (1 - cfg.hit.slow) * k;
   }
-  return cfg.cruise * m;
+  return { base, streak: streakOf(state, r), up, down, hit };
+}
+export function speedOf(state, r) {
+  const q = speedParts(state, r);
+  return q.base * q.streak * q.hit * q.down * q.up;
 }
 
 export const isStunned = (state, r) => r.hitAt >= 0 && state.t < r.hitAt + state.cfg.hit.stun;
@@ -201,7 +209,10 @@ function stepRunner(state, p) {
     }
   }
 
-  const v = speedOf(state, r), prevS = r.s;
+  const q = speedParts(state, r), v1 = q.base * q.streak, v2 = v1 * q.hit, v3 = v2 * q.down;
+  const v = v3 * q.up, prevS = r.s;
+  const ideal = q.base * (1 + (cfg.streak.max - 1) * Math.min(1, state.t / cfg.streak.time));
+  r.stats.mStreak += (ideal - v1) * dt; r.stats.mHit += (v1 - v2) * dt; r.stats.mPenalty += (v2 - v3) * dt; r.stats.mBoost += (v - v3) * dt;
   r.s += v * dt;
   // a terra si segue il piano (scivoli); se il piano scende di netto si resta in aria e si cade
   const g2 = groundOf(state, r);
