@@ -99,12 +99,10 @@ export const SAMPLE_TRACK = buildTrack({
     { s: 158, kind: 'wall', lanes: [1] },
     { s: 159, kind: 'low', lanes: [0] },
     { s: 159, kind: 'high', lanes: [2] },
-    // caduta libera (metri 620-750): oltre il bordo si precipita, e si schiva come sempre
-    { s: 310, kind: 'fall', len: 65 },
-    { s: 326, kind: 'wall', lanes: [1] },
-    { s: 340, kind: 'wall', lanes: [0, 2] },
-    { s: 353, kind: 'low', lanes: [0, 1, 2] },
-    { s: 366, kind: 'wall', lanes: [0, 1] },
+    // caduta libera (metri 620-710): dal bordo ci si lancia, si precipita schivando, a terra si continua a correre
+    { s: 310, kind: 'fall', len: 45 },
+    { s: 329, kind: 'wall', lanes: [1] },
+    { s: 342, kind: 'wall', lanes: [0, 2] },
     // centro rialzato (metri 1000-1050) con una barriera sopra
     { s: 500, kind: 'step', len: 25, lanes: [1], level: 1 },
     { s: 514, kind: 'low', lanes: [1] },

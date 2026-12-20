@@ -226,6 +226,13 @@ function stepRunner(state, p) {
     }
   }
 
+  for (const f of track.falls) {
+    if (prevS < f.s && r.s >= f.s && grounded) { // dal bordo ci si lancia, non si scivola giù
+      r.vy = (cfg.fall.leap * 4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0;
+      emit(state, 'leap', p);
+    }
+  }
+
   const turn = track.turns[r.turnIdx];
   if (turn && r.s >= turn.s) {
     if (!r.turned) { r.stats.turnsMissed++; ordinaryHit(state, r, p, turn.s, 'curva'); }

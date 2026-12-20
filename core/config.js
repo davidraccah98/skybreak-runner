@@ -2,7 +2,7 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.7',
+  version: 'runner-0.8',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
   cruise: 20, // velocità di crociera, m/s (1200 m in 60 secondi, senza contare slancio e pendenze)
 
@@ -12,7 +12,7 @@ export const DEFAULT_CONFIG = {
   slope: { k: 1.5 },
   // Caduta libera: un tratto in cui si precipita. Le regole restano le stesse (tre corsie, salto, scivolata, ostacoli),
   // cambia la velocità e, nel disegno, la prospettiva.
-  fall: { mult: 1.4 },
+  fall: { mult: 1.4, leap: 1.15 }, // leap: il salto automatico dal bordo, rispetto a un salto normale
   // Livelli: si sale su una corsia più alta solo se si è abbastanza in alto (a meno di climb metri dal suo piano).
   climb: 0.4,
 

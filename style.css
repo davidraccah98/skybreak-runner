@@ -106,7 +106,7 @@ body { display: flex; justify-content: center; }
 button.primary { display: block; width: 100%; margin-top: calc(var(--u) * 6); padding: calc(var(--u) * 4); font: inherit; font-size: calc(var(--u) * 5.5); font-weight: 900;
   border: 0; border-radius: calc(var(--u) * 4); background: #5eead4; color: #042f2e; }
 button.primary:disabled { opacity: .35; }
-#back { display: block; width: 100%; margin-top: calc(var(--u) * 3); padding: calc(var(--u) * 3); font: inherit; font-size: calc(var(--u) * 4); color: inherit; background: none; border: 1px solid #ffffff44; border-radius: calc(var(--u) * 4); }
+#back, #copy-one, #copy-all { display: block; width: 100%; margin-top: calc(var(--u) * 3); padding: calc(var(--u) * 3); font: inherit; font-size: calc(var(--u) * 4); color: inherit; background: none; border: 1px solid #ffffff44; border-radius: calc(var(--u) * 4); }
 .help { opacity: .6; font-size: calc(var(--u) * 3.1); line-height: 1.6; margin-top: calc(var(--u) * 5); }
 #screen-end { background: linear-gradient(180deg, #0b1026e6, #1e1b4bf5); }
 #end-stats { margin-top: calc(var(--u) * 5); }
@@ -122,3 +122,5 @@ button.primary:disabled { opacity: .35; }
 .card[data-tip="chiude"] { box-shadow: 0 0 0 3px #f43f5e, 0 0 calc(var(--u) * 7) #f43f5e; animation: tip .5s ease-in-out infinite alternate; }
 .card[data-tip="chiude"]:not([data-tip=""])::after { background: #f43f5e; color: #fff; }
 @keyframes tip { to { transform: translateY(calc(var(--u) * -1.2)); } }
+
+.row b.small { font-weight: 600; font-size: .78em; text-align: right; opacity: .85; }

@@ -1,7 +1,7 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
   CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, SAMPLE_TRACK, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
-  createBot, botActions,
+  createBot, botActions, exportMatch,
 } from './core/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -74,13 +74,27 @@ function show(p) {
   $('count').hidden = p !== 'count';
 }
 
+// ───────── Log delle partite ─────────
+let lastRecord = null;
+function savedRecords() { try { return JSON.parse(localStorage.getItem('runner-log') ?? '[]'); } catch { return []; } }
+async function copyText(text, button) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {
+    const ta = document.createElement('textarea'); ta.value = text; document.body.append(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch {} ta.remove();
+  }
+  button.textContent = ok ? 'Copiato ✓ incollalo in chat' : 'Copia non riuscita';
+}
+$('copy-one').addEventListener('click', (e) => lastRecord && copyText(JSON.stringify(lastRecord), e.currentTarget));
+$('copy-all').addEventListener('click', (e) => copyText(JSON.stringify(savedRecords()), e.currentTarget));
+
 // ───────── Avvio e fine gara ─────────
 function start() {
   const seed = Math.floor(Math.random() * 1e6) + 1;
   match = createMatch({ track: SAMPLE_TRACK, decks: [deck, rivalDeck], seed, config: { manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
   ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
-  acc = 0; fx.rot = 0; fx.flash = 0;
+  acc = 0; fx.rot = 0; fx.flash = 0; cam.fall = 0; cam.zoom = 1; cam.roll = 0;
   app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''}`;
   $('hand').innerHTML = [0, 1, 2].map((s) => `<button class="card" data-slot="${s}"></button>`).join('');
   handShown = [null, null, null];
@@ -110,12 +124,17 @@ function finish() {
     ['Metri persi sotto Zavorra', `${Math.round(me.stats.mPenalty)} · ${Math.round(rival.stats.mPenalty)}`],
     ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
     ['Mana speso (tu · rivale)', `${me.stats.manaSpent} · ${rival.stats.manaSpent}`],
-    ['Mazzo del rivale', rivalDeck.map((c) => CARDS[c].name).join(', ')],
+    ['Mazzo rivale', rivalDeck.map((c) => CARDS[c].name).join(', '), 'small'],
     ['Carte rifiutate', ui.refused],
     ['Swipe di corsa', ui.swipes],
     ['Seme · versione', `${match.seed} · ${match.cfg.version}`],
   ];
-  $('end-stats').innerHTML = rows.map(([k, v]) => `<div class="row"><span class="t">${k}</span><b>${v}</b></div>`).join('');
+  // il log della partita resta sul telefono (le ultime 30) e si può copiare per rileggerlo
+  lastRecord = exportMatch(match, { config: { manaRegen: opts.regen }, decks: [deck, rivalDeck], note: { when: new Date().toISOString(), bot: opts.bot, tempo: opts.tempo, layout: opts.layout, swipes: ui.swipes, refused: ui.refused } });
+  const all = savedRecords(); all.push(lastRecord);
+  try { localStorage.setItem('runner-log', JSON.stringify(all.slice(-30))); } catch {}
+  $('copy-one').textContent = 'Copia il log di questa partita';
+  $('end-stats').innerHTML = rows.map(([k, v, cls = '']) => `<div class="row"><span class="t">${k}</span><b class="${cls}">${v}</b></div>`).join('');
   show('end');
 }
 
@@ -230,6 +249,7 @@ function onEvents(events, now) {
     if (e.type === 'hit' && e.p === 0) { toast(e.what === 'curva' ? 'Curva mancata!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
     else if (e.type === 'hit' && e.p === 1 && CARDS[e.what]) toast('Colpito!', '#e879f9');
     else if (e.type === 'shield' && e.p === 0) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
+    else if (e.type === 'leap' && e.p === 0) toast('Giù!', '#7dd3fc');
     else if (e.type === 'turned' && e.p === 0) fx.rot = -e.dir * 0.55;
     else if (e.type === 'card' && e.p === 1) { ui.rivalNote = `Rivale: ${CARDS[e.card].name}`; ui.rivalNoteT = now + 1.6; if (CARDS[e.card].family === 'trap') navigator.vibrate?.(20); }
     else if (e.type === 'dead') { toast(e.p === 0 ? 'Eliminato!' : 'Rivale eliminato!', e.p === 0 ? '#f43f5e' : '#5eead4', 1500); flash('#f43f5e'); }
@@ -260,12 +280,14 @@ const pose = { slide: 0, squash: 0, wasAir: false };
 // quindi un dosso nasconde ciò che sta oltre e una discesa non si vede finché non ci si affaccia.
 const terrain = { s: 0, h: 0 };
 let fallK = 0; // 0 sulla strada, 1 in caduta libera
+// La visuale ha un suo moto: si china nella caduta, si allontana con la velocità, si inclina nei cambi di corsia.
+const cam = { fall: 0, zoom: 1, roll: 0 };
 const ground = (d) => heightAt(match.track, terrain.s + d) - terrain.h;
 // LIFT: il livello del piano su cui poggia ciò che si sta disegnando (gradini di corsia, dirupi).
 let LIFT = 0;
 const lifted = (y, fn) => { const o = LIFT; LIFT = y; fn(); LIFT = o; };
 function proj(X, Y, d) {
-  const k = view.F / Math.max(0.6, d + CAM_BACK);
+  const k = (view.F * cam.zoom) / Math.max(0.6, d + CAM_BACK);
   return { x: W / 2 + (X - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y - LIFT - ground(d)) * k, k };
 }
 function quad(pts, fill) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
@@ -426,16 +448,20 @@ function render(now, dtReal) {
   // Caduta libera: stessa pista, altra prospettiva. Si guarda giù lungo la parete: il punto di fuga scende verso
   // il centro dello schermo. Entra in 15 metri, esce negli ultimi 30 (la visuale si rialza prima di toccare terra).
   const fz = fallAt(track, s), nextFall = track.falls.find((z) => z.s > s), fallLeft = fz ? fz.s + fz.len - s : 0;
-  const fk0 = fz ? clamp(Math.min((s - fz.s) / 15, fallLeft / 30), 0, 1) : 0;
-  fallK = fk0 * fk0 * (3 - 2 * fk0);
-  view.horizon = H * (0.25 + 0.2 * fallK); view.camH = (view.feet - view.horizon) / view.k0;
-  view.camX += (laneX(ease(me.x)) * 0.55 - view.camX) * Math.min(1, dtReal * 10);
+  // nel tempo, non nello spazio: la visuale si china in circa mezzo secondo dopo il lancio e si rialza prima di toccare terra
+  cam.fall += ((fz && fallLeft > 22 ? 1 : 0) - cam.fall) * Math.min(1, dtReal * 4);
+  fallK = cam.fall * cam.fall * (3 - 2 * cam.fall);
+  // più si va forte più la visuale si allontana; dopo un urto si stringe
+  cam.zoom += (1 - 0.14 * clamp(speedOf(match, me) / match.cfg.cruise - 1, -0.4, 1.2) - cam.zoom) * Math.min(1, dtReal * 2.5);
+  cam.roll += ((me.x - me.lane) * 0.05 - cam.roll) * Math.min(1, dtReal * 10); // si inclina verso la corsia in cui si va
+  view.horizon = H * (0.25 + 0.2 * fallK); view.camH = (view.feet - view.horizon) / (view.k0 * cam.zoom);
+  view.camX += (laneX(ease(me.x)) * 0.72 - view.camX) * Math.min(1, dtReal * 9);
   const myGround = groundOf(match, me); // la visuale segue il piano su cui si corre e, un po', il salto
   // in un volo lungo (dirupo) scende insieme al corridore, senza lasciarlo uscire dall'inquadratura
-  view.camY += (Math.max(myGround + (me.y - myGround) * 0.3, me.y - 3) - view.camY) * Math.min(1, dtReal * 8);
+  view.camY += (Math.max(myGround + (me.y - myGround) * 0.45, me.y - 3) - view.camY) * Math.min(1, dtReal * 8);
   fx.rot *= Math.exp(-dtReal * 6);
   ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
-  ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(fx.rot); ctx.translate(-W / 2, -view.feet);
+  ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(fx.rot + cam.roll); ctx.translate(-W / 2, -view.feet);
 
   const sky = ctx.createLinearGradient(0, -H * 0.2, 0, view.horizon);
   sky.addColorStop(0, '#0b1026'); sky.addColorStop(0.6, '#3730a3'); sky.addColorStop(1, '#f472b6');
@@ -457,7 +483,7 @@ function render(now, dtReal) {
   const cut = turn && !me.turned ? turn.s - s : Infinity; // oltre la curva non si vede finché non si svolta
   let far = Math.min(FAR, cut, track.length - s + 12);
   // oltre il bordo non si vede finché non ci si butta; in caduta il terreno compare solo alla fine
-  if (fz) far = Math.min(far, fallLeft + FAR * (1 - clamp(fallLeft / 30, 0, 1)));
+  if (fz) far = Math.min(far, fallLeft + FAR * (1 - fallK));
   else if (nextFall) far = Math.min(far, nextFall.s - s);
   const items = [{ d: 0, draw: () => drawRunner(me, now, dtReal) }];
   const zoneTurn = turn && !me.turned ? turn : null;
