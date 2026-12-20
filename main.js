@@ -12,7 +12,6 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ───────── Opzioni di prova ─────────
 const OPTIONS = [
-  { key: 'mode', label: 'Versione', values: [['classica', 'Classica'], ['moris', 'Moris']] },
   { key: 'layout', label: 'Disposizione carte', values: [['basso', 'Basso'], ['arco', 'Arco'], ['misto', 'Misto']] },
   { key: 'mirror', label: 'Speculare (mancini)', values: [[false, 'No'], [true, 'Sì']] },
   { key: 'tempo', label: 'Ritmo del gioco', values: [[1, '×1'], [1.25, '×1,25'], [1.5, '×1,5']] },
@@ -20,8 +19,10 @@ const OPTIONS = [
   { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
 ];
 const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
-const opts = { mode: 'classica', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
+const opts = { mode: 'moris', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
 try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
+// una volta sola: chi aveva già aperto il gioco parte comunque dalla versione Moris, che è quella in prova
+try { if (!localStorage.getItem('runner-moris-first')) { opts.mode = 'moris'; localStorage.setItem('runner-moris-first', '1'); } } catch {}
 
 let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
@@ -53,7 +54,8 @@ function drawDeckScreen() {
   const counts = {};
   for (const c of rivalDeck) counts[c] = (counts[c] ?? 0) + 1;
   $('rival-deck').innerHTML = Object.entries(counts).map(([id, k]) => `<span>${CARDS[id].name}${k > 1 ? ` ×${k}` : ''}</span>`).join('');
-  $('options').innerHTML = OPTIONS.map((o) => `<div class="opt"><span>${o.label}</span><span class="seg">${o.values.map(([v, l], i) =>
+  $('mode-pick').innerHTML = [['moris', 'Moris'], ['classica', 'Classica']].map(([v, l]) => `<button data-mode="${v}" class="${opts.mode === v ? 'on' : ''}">${l}</button>`).join('');
+  $('options').innerHTML = OPTIONS.filter((o) => opts.mode !== 'moris' || !['layout', 'regen'].includes(o.key)).map((o) => `<div class="opt"><span>${o.label}</span><span class="seg">${o.values.map(([v, l], i) =>
     `<button data-opt="${o.key}" data-i="${i}" class="${opts[o.key] === v ? 'on' : ''}">${l}</button>`).join('')}</span></div>`).join('');
   const moris = opts.mode === 'moris';
   $('deck-part').hidden = moris; $('moris-note').hidden = !moris;
@@ -66,6 +68,9 @@ $('screen-deck').addEventListener('click', (e) => {
     if (b.dataset.d === '1' && deck.length < 6) deck.push(b.dataset.card);
     if (b.dataset.d === '-1' && deck.includes(b.dataset.card)) deck.splice(deck.indexOf(b.dataset.card), 1);
     localStorage.setItem('runner-deck', JSON.stringify(deck));
+  } else if (b.dataset.mode) {
+    opts.mode = b.dataset.mode;
+    localStorage.setItem('runner-opts', JSON.stringify(opts));
   } else if (b.dataset.opt) {
     const o = OPTIONS.find((x) => x.key === b.dataset.opt);
     opts[o.key] = o.values[+b.dataset.i][0];

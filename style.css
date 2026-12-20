@@ -135,3 +135,6 @@ button:disabled { opacity: .4; }
 
 /* Versione Moris: niente carte, niente Mana, niente riquadro del rivale: lo schermo è tutto strada. */
 .mode-moris #rival-box, .mode-moris #mana, .mode-moris #hand { display: none; }
+#mode-pick { display: flex; gap: calc(var(--u) * 2); }
+#mode-pick button { flex: 1; padding: calc(var(--u) * 3.5) 0; font-size: calc(var(--u) * 4.5); font-weight: 800; border-radius: calc(var(--u) * 3); border: 2px solid #ffffff33; background: #111a33; color: inherit; }
+#mode-pick button.on { background: #5eead4; color: #04122b; border-color: #5eead4; }
