@@ -164,7 +164,7 @@ function playCard(state, p, slot) {
 
   r.stats.cardsPlayed++;
   if (cfg.pickups) { // una carta raccolta si usa una volta sola
-    r.hand[slot] = null;
+    r.hand.splice(slot, 1); r.hand.push(null); // le altre restano in ordine di raccolta
     emit(state, 'card', p, { card: card.id, uid: copy.uid, slot, lane });
     return { ok: true, card: card.id };
   }

@@ -276,11 +276,13 @@ road.addEventListener('pointermove', (e) => {
   else runAction({ type: dy < 0 ? 'jump' : 'slide' });
 });
 // Versione Moris: un tocco senza trascinare usa la carta raccolta (non c'è nessun bottone sullo schermo)
-road.addEventListener('pointerup', (e) => { const t = touches.get(e.pointerId); if (t && !t.fired && picking() && phase === 'race' && match.runners[ME].hand[0]) playSlot(0); });
+road.addEventListener('pointerup', (e) => { const t = touches.get(e.pointerId); if (t && !t.fired && picking() && phase === 'race') useLatest(); });
 for (const ev of ['pointerup', 'pointercancel']) road.addEventListener(ev, (e) => touches.delete(e.pointerId));
 
 // ───────── Carte: un tocco. Le trappole a corsia cadono nella corsia in cui ti trovi ─────────
 const nowS = () => performance.now() / 1000;
+// Moris: un tocco usa una carta sola, l'ultima raccolta
+function useLatest() { const slot = match.runners[ME].hand.findLastIndex((c) => c); if (slot >= 0) playSlot(slot); }
 function playSlot(slot) {
   if (phase !== 'race') return;
   const out = command({ type: 'card', slot });
@@ -300,7 +302,8 @@ addEventListener('keydown', (e) => {
   else if (k === 'arrowright' || k === 'd') runAction({ type: 'lane', dir: 1 });
   else if (k === 'arrowup' || k === 'w' || k === ' ') runAction({ type: 'jump' });
   else if (k === 'arrowdown' || k === 's') runAction({ type: 'slide' });
-  else if ((('123'.includes(k) && k.length === 1) || k === 'enter') && (+k || 1) <= match?.runners[ME].hand.length) playSlot((+k || 1) - 1);
+  else if (picking() && (k === 'enter' || k === '1')) { if (phase === 'race') useLatest(); }
+  else if ('123'.includes(k) && k.length === 1) playSlot(+k - 1);
   else return;
   e.preventDefault();
 });
@@ -360,8 +363,7 @@ function updateHud(now) {
   const grade = gradeAt(match.track, me.s);
   if (fallAt(match.track, me.s)) fxs.push('▼ Caduta libera'); else if (grade > 0.01) fxs.push('▲ Salita'); else if (grade < -0.01) fxs.push('▼ Discesa');
   const kmh = Math.round(speedOf(match, me) * 3.6), streak = Math.round((streakOf(match, me) - 1) * 100);
-  const held = picking() && me.hand[0] ? `<small style="color:#a7f3d0">${GLYPH[me.hand[0].card]} ${CARDS[me.hand[0].card].name} · tocca</small>` : '';
-  $('status').innerHTML = `${match.t.toFixed(1)} s${picking() ? held : `<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>`}
+  $('status').innerHTML = `${match.t.toFixed(1)} s${picking() ? '' : `<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>`}
     <small>${kmh} km/h · slancio +${streak}%</small>
     <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${!picking() && now < ui.rivalNoteT ? ui.rivalNote : ''}</small>${net.on ? `<small>rete ${Math.round(net.rtt)} ms${LAG ? ` (finto +${LAG})` : ''} · correzioni ${net.ses.rollbacks}${net.left ? ' · rivale scollegato' : ''}</small>` : ''}`;
   const hint = $('turn-hint');
@@ -377,6 +379,7 @@ function flash(color) { fx.flash = 1; fx.flashColor = color; }
 function onEvents(events, now) {
   for (const e of events) {
     if (e.type === 'hit' && e.p === ME) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : e.what === 'placcatore' ? 'Placcato!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
+    else if (e.p === RV && picking() && e.type !== 'over') continue; // Moris: del rivale non si vede e non si sa niente
     else if (e.type === 'hit' && e.p === RV && CARDS[e.what]) toast('Colpito!', '#e879f9');
     else if (e.type === 'shield' && e.p === ME) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
     else if (e.type === 'leap' && e.p === ME) toast('Giù!', '#7dd3fc');
@@ -384,7 +387,7 @@ function onEvents(events, now) {
     else if (e.type === 'zap') {
       fx.bolts.push({ p: e.p, lane: e.lane, until: now + 0.35 });
       if (e.p === ME) { flash('#fde047'); if (e.hit && !e.shield) { toast('Stordito!', '#fde047', 900); navigator.vibrate?.(120); } }
-      else toast(e.shield ? 'Fulmine sullo Scudo' : e.hit ? 'Fulmine a segno!' : 'Fulmine a vuoto', e.hit && !e.shield ? '#fde047' : '#94a3b8');
+      else if (!picking()) toast(e.shield ? 'Fulmine sullo Scudo' : e.hit ? 'Fulmine a segno!' : 'Fulmine a vuoto', e.hit && !e.shield ? '#fde047' : '#94a3b8');
     }
     else if (e.type === 'snowlock' && e.p === ME) { toast(e.card === 'placcatore' ? 'Scansati!' : 'Spostati!', '#bae6fd', 500); navigator.vibrate?.(40); }
     else if (e.type === 'snowmiss' && e.p === RV) toast(`${CARDS[e.card].name}: schivato`, '#94a3b8');
