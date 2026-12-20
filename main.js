@@ -435,7 +435,8 @@ function makeView(w, h, widthFrac, feetFrac, h0) {
   const k0 = (w * widthFrac) / (2 * ROAD_HALF), feet = h * feetFrac, horizon = h * h0;
   return { k0, F: k0 * CAM_BACK, feet, horizon, h0, camH: (feet - horizon) / k0, camX: 0, camY: 0 };
 }
-const LOW_VIEW = { back: 5, width: 1.5, feet: 0.86, horizon: 0.5 };
+// follow: quanto la visuale segue il personaggio di lato (1 = resta sempre al centro) e in altezza nei salti
+const LOW_VIEW = { back: 6, width: 1.35, feet: 0.84, horizon: 0.42, followX: 1, followY: 0.85 };
 function resize() {
   const dpr = Math.min(devicePixelRatio || 1, 2), w = app.clientWidth, h = app.clientHeight;
   road.width = w * dpr; road.height = h * dpr; mainCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -638,10 +639,11 @@ function render(now, dtReal, p = ME) {
   cam.zoom += (1 - 0.14 * clamp(speedOf(match, me) / match.cfg.cruise - 1, -0.4, 1.2) - cam.zoom) * Math.min(1, dtReal * 2.5);
   cam.roll += ((me.x - me.lane) * 0.05 - cam.roll) * Math.min(1, dtReal * 10); // si inclina verso la corsia in cui si va
   view.horizon = H * (view.h0 + 0.2 * fallK); view.camH = (view.feet - view.horizon) / (view.k0 * cam.zoom);
-  view.camX += (laneX(ease(me.x)) * 0.72 - view.camX) * Math.min(1, dtReal * 9);
+  const low = picking() && p === ME; // Moris: la visuale è vicina, quindi segue il personaggio in tutto
+  view.camX += (laneX(ease(me.x)) * (low ? LOW_VIEW.followX : 0.72) - view.camX) * Math.min(1, dtReal * (low ? 16 : 9));
   const myGround = groundOf(match, me); // la visuale segue il piano su cui si corre e, un po', il salto
   // in un volo lungo (dirupo) scende insieme al corridore, senza lasciarlo uscire dall'inquadratura
-  view.camY += (Math.max(myGround + (me.y - myGround) * 0.45, me.y - 3) - view.camY) * Math.min(1, dtReal * 8);
+  view.camY += (Math.max(myGround + (me.y - myGround) * (low ? LOW_VIEW.followY : 0.45), me.y - 3) - view.camY) * Math.min(1, dtReal * (low ? 14 : 8));
   cur.rot *= Math.exp(-dtReal * 6);
   ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(cur.rot + cam.roll); ctx.translate(-W / 2, -view.feet);
@@ -822,7 +824,7 @@ function frame(ms) {
       onEvents(drainEvents(match), now);
       if (match.over && now >= endTimer) finish();
     }
-    if (rv.width < 4 || !VIEWS[1].W) resize();
+    if (!picking() && (rv.width < 4 || !VIEWS[1].W)) resize(); // nella Moris il riquadro del rivale non c'è: rifare la visuale a ogni fotogramma la azzererebbe
     render(now, dtReal, ME);
     // la visuale del rivale, in piccolo. In rete la disegno com'era qualche istante fa: è il suo passato certo,
     // non la previsione di dove sarebbe senza i comandi che devono ancora arrivare.
