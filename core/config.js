@@ -2,7 +2,7 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.22',
+  version: 'runner-0.23',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
   cruise: 25, // velocità di crociera, m/s (90 km/h)
 

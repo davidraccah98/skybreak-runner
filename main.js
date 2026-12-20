@@ -444,7 +444,7 @@ function resize() {
   const b = rv.getBoundingClientRect();
   rv.width = Math.max(1, b.width * dpr); rv.height = Math.max(1, b.height * dpr); rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   // Moris: visuale bassa e ravvicinata, quasi in prima persona (poco sopra la testa del corridore, orizzonte a metà schermo)
-  CAM_BACK = picking() ? LOW_VIEW.back : 9;
+  CAM_BACK = picking() ? LOW_VIEW.back : 9; rig.set = false;
   Object.assign(VIEWS[0], { ctx: mainCtx, W: w, H: h, view: picking() ? makeView(w, h, LOW_VIEW.width, LOW_VIEW.feet, LOW_VIEW.horizon) : makeView(w, h, 0.82, 0.69, 0.25) });
   Object.assign(VIEWS[1], { ctx: rctx, W: b.width, H: b.height, view: makeView(b.width, b.height, 0.78, 0.88, 0.3) });
   use(0);
@@ -463,7 +463,36 @@ const ground = (d) => heightAt(match.track, terrain.s + d) - terrain.h;
 // LIFT: il livello del piano su cui poggia ciò che si sta disegnando (gradini di corsia, dirupi).
 let LIFT = 0;
 const lifted = (y, fn) => { const o = LIFT; LIFT = y; fn(); LIFT = o; };
+// Moris: una camera vera. Tre punti su una retta: la mira (un punto della pista più avanti), il personaggio e, sul
+// prolungamento dietro di lui, la camera, che guarda la mira. Così il personaggio e la mira restano fermi sullo
+// schermo ed è il mondo a girare: in curva lo sguardo entra prima, in salita la strada sale davanti, in salto la si
+// vede dall'alto. ahead: metri fra personaggio e mira; mix: 0 = mira al centro della pista, 1 = nella mia corsia;
+// back, up: metri della camera dietro e sopra il personaggio; eye: dove cade la mira sullo schermo (frazione dell'altezza).
+const RIG = { ahead: 20, mix: 0.5, back: 6, up: 3, eye: 0.47 };
+const rig = { set: false, tx: 0, ty: 0 };
+let cam3 = null; // la camera del fotogramma: posizione, tre assi (r destra, u alto, f sguardo), fuoco e punto centrale
+function aimCamera(me, dtReal) {
+  const D = RIG.ahead, px = laneX(ease(me.x)), py = view.camY;
+  const wx = bendX(D) + px * RIG.mix, wy = ground(D) + levelAt(match.track, Math.round(me.x), terrain.s + D);
+  if (!rig.set) { rig.set = true; rig.tx = wx; rig.ty = wy; }
+  rig.tx += (wx - rig.tx) * Math.min(1, dtReal * 8); rig.ty += (wy - rig.ty) * Math.min(1, dtReal * 5); // la mira si muove morbida
+  const ll = Math.hypot(rig.tx - px, rig.ty - py, D), lx = (rig.tx - px) / ll, ly = (rig.ty - py) / ll, lz = D / ll;
+  const x = px - lx * RIG.back, y = py - ly * RIG.back + RIG.up, z = -lz * RIG.back;
+  const fl = Math.hypot(rig.tx - x, rig.ty - y, D - z), fx = (rig.tx - x) / fl, fy = (rig.ty - y) / fl, fz = (D - z) / fl;
+  const hl = Math.hypot(fx, fz), rx = fz / hl, rz = -fx / hl;
+  const cy = H * (RIG.eye + 0.2 * fallK), F = view.F * cam.zoom;
+  cam3 = { x, y, z, fx, fy, fz, rx, rz, ux: fy * rz, uy: fz * rx - fx * rz, uz: -fy * rx, F, cy, yaw: Math.atan2(fx, fz) };
+  view.horizon = cy + F * (fy / hl); // dove cade l'orizzonte con questo sguardo
+  view.camX = x;
+}
+// la camera sta più in alto di un piano a quota y (sopra il terreno, a distanza d)? Decide se di una cassa si vede il tetto
+const eyeAbove = (y, d) => (cam3 ? cam3.y > y + LIFT + ground(d) : view.camH > y);
 function proj(X, Y, d) {
+  if (cam3) {
+    const c = cam3, x = X + bendX(d) - c.x, y = Y + LIFT + ground(d) - c.y, z = d - c.z;
+    const k = c.F / Math.max(0.3, x * c.fx + y * c.fy + z * c.fz);
+    return { x: W / 2 + (x * c.rx + z * c.rz) * k, y: c.cy - (x * c.ux + y * c.uy + z * c.uz) * k, k };
+  }
   const k = (view.F * cam.zoom) / Math.max(0.6, d + CAM_BACK);
   return { x: W / 2 + (X + bendX(d) - view.camX) * k, y: view.horizon + (view.camH + view.camY - Y - LIFT - ground(d)) * k, k };
 }
@@ -478,7 +507,7 @@ function box(X, w, y0, y1, d, len, color, alpha = 1) {
     quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 0, df), proj(X - w / 2, 0, df)], '#0008');
     for (const sx of [-1, 1]) { const a = proj(X + (sx * w) / 2, 0, dn), b = proj(X + (sx * w) / 2, y0, dn); ctx.strokeStyle = shade(color, 0.6); ctx.lineWidth = Math.max(1, a.k * 0.05); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
   }
-  if (view.camH > y1) quad([proj(X - w / 2, y1, dn), proj(X + w / 2, y1, dn), proj(X + w / 2, y1, df), proj(X - w / 2, y1, df)], shade(color, 1.25));
+  if (eyeAbove(y1, dn)) quad([proj(X - w / 2, y1, dn), proj(X + w / 2, y1, dn), proj(X + w / 2, y1, df), proj(X - w / 2, y1, df)], shade(color, 1.25));
   else quad([proj(X - w / 2, y0, dn), proj(X + w / 2, y0, dn), proj(X + w / 2, y0, df), proj(X - w / 2, y0, df)], shade(color, 0.5));
   const a = proj(X - w / 2, y1, dn), b = proj(X + w / 2, y0, dn);
   ctx.fillStyle = color; ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
@@ -644,6 +673,8 @@ function render(now, dtReal, p = ME) {
   const myGround = groundOf(match, me); // la visuale segue il piano su cui si corre e, un po', il salto
   // in un volo lungo (dirupo) scende insieme al corridore, senza lasciarlo uscire dall'inquadratura
   view.camY += (Math.max(myGround + (me.y - myGround) * (low ? LOW_VIEW.followY : 0.45), me.y - 3) - view.camY) * Math.min(1, dtReal * (low ? 14 : 8));
+  cam3 = null;
+  if (low) aimCamera(me, dtReal);
   cur.rot *= Math.exp(-dtReal * 6);
   ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(cur.rot + cam.roll); ctx.translate(-W / 2, -view.feet);
@@ -651,7 +682,7 @@ function render(now, dtReal, p = ME) {
   const sky = ctx.createLinearGradient(0, -H * 0.2, 0, view.horizon);
   sky.addColorStop(0, '#0b1026'); sky.addColorStop(0.6, '#3730a3'); sky.addColorStop(1, '#f472b6');
   ctx.fillStyle = sky; ctx.fillRect(-W, -H, W * 3, H + view.horizon);
-  ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(W * 0.7 - terrain.head * W * 0.9, view.horizon - H * 0.03, W * 0.09, 0, 7); ctx.fill(); // il sole si sposta quando la strada gira
+  ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(W * 0.7 - terrain.head * W * 0.9 - (cam3 ? cam3.yaw * cam3.F : 0), view.horizon - H * 0.03, W * 0.09, 0, 7); ctx.fill(); // il sole si sposta quando la strada gira
   ctx.fillStyle = '#0a0f1f'; ctx.fillRect(-W, view.horizon, W * 3, H * 2);
   if (fallK > 0) { // sotto di sé: l'aria e, in fondo, il terreno che si avvicina
     ctx.globalAlpha = fallK;
@@ -664,7 +695,7 @@ function render(now, dtReal, p = ME) {
     ctx.globalAlpha = 1;
   }
 
-  const turn = track.turns[me.turnIdx], near = -CAM_BACK + 0.8;
+  const turn = track.turns[me.turnIdx], near = -CAM_BACK + (cam3 ? 2 : 0.8);
   const cut = turn && !me.turned ? turn.s - s : Infinity; // oltre la curva non si vede finché non si svolta
   let far = Math.min(FAR, cut, track.length - s + 12);
   // oltre il bordo non si vede finché non ci si butta; in caduta il terreno compare solo alla fine
