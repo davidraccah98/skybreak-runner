@@ -2,7 +2,7 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.14',
+  version: 'runner-0.15',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
   cruise: 25, // velocità di crociera, m/s (90 km/h)
 
@@ -30,9 +30,9 @@ export const DEFAULT_CONFIG = {
   slideHold: true, // la scivolata si prolunga da sola finché si è sotto qualcosa
 
   // Carte da raccogliere (versione Moris): niente mazzo e niente Mana. Le carte stanno sul percorso; chi passa nella
-  // loro corsia le prende (se ha uno spazio libero) e le gioca quando vuole, con un tocco.
+  // loro corsia le prende e le gioca quando vuole, con un tocco. Se ne tiene una sola: la nuova sostituisce la vecchia.
   pickups: false,
-  pickupSlots: 2, // quante carte raccolte si possono tenere
+  pickupSlots: 1, // quante carte raccolte si possono tenere (Moris, 20/12: un attacco alla volta)
 
   manaStart: 10,
   manaMax: 10,

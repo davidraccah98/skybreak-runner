@@ -236,14 +236,16 @@ function stepRunner(state, p) {
   const g2 = groundOf(state, r);
   if (r.y < g2 || (grounded && g2 >= r.y - 0.35)) r.y = g2;
 
-  // Carte sul percorso: le prende chi attraversa quel punto nella loro corsia, a qualsiasi altezza, se ha uno spazio
-  // libero. PROVA: ognuno ha le sue (quella che prendo io resta lì per il rivale), così chi è dietro non resta senza.
+  // Carte sul percorso: le prende chi attraversa quel punto nella loro corsia, a qualsiasi altezza. Se le mani sono
+  // piene, la nuova prende il posto della più vecchia (che è persa). Deciso il 20/12: ognuno ha le sue (quella che
+  // prendo io resta lì per il rivale), così chi è dietro non resta senza.
   if (cfg.pickups) for (const k of track.pickups) {
     if (prevS >= k.s || r.s < k.s || Math.round(r.x) !== k.lane || r.got.includes(k.id)) continue;
+    const free = r.hand.indexOf(null), lost = free < 0 ? r.hand.shift().card : null; // le carte stanno in ordine di raccolta
+    if (free < 0) r.hand.push(null);
     const slot = r.hand.indexOf(null);
-    if (slot < 0) { emit(state, 'pickfull', p, { card: k.card }); continue; }
     r.hand[slot] = { uid: k.id, card: k.card }; r.got.push(k.id);
-    emit(state, 'pickup', p, { card: k.card, slot });
+    emit(state, 'pickup', p, { card: k.card, slot, lost });
   }
 
   for (const ramp of track.ramps) {
