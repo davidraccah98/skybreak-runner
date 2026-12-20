@@ -211,7 +211,8 @@ function begin() {
   acc = 0; fx.flash = 0; fx.bolts = [];
   for (const v of VIEWS) { Object.assign(v.cam, newCam()); Object.assign(v.pose, newPose()); v.rot = 0; }
   app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''} mode-${gm.id}`;
-  $('hand').innerHTML = match.runners[ME].hand.map((_, s) => `<button class="${picking() ? 'card item' : 'card'}" data-slot="${s}"></button>`).join('');
+  // Moris: una sola icona fissa in basso, quella della carta che il doppio tocco userebbe
+  $('hand').innerHTML = picking() ? '<button class="card item empty" data-slot="0"></button>' : match.runners[ME].hand.map((_, s) => `<button class="card" data-slot="${s}"></button>`).join('');
   handShown = [null, null, null];
   $('rival-label').textContent = net.on ? 'RIVALE · IN RETE' : 'RIVALE';
   show('count');
@@ -276,12 +277,18 @@ road.addEventListener('pointermove', (e) => {
   else runAction({ type: dy < 0 ? 'jump' : 'slide' });
 });
 // Versione Moris: un tocco senza trascinare usa la carta raccolta (non c'è nessun bottone sullo schermo)
-road.addEventListener('pointerup', (e) => { const t = touches.get(e.pointerId); if (t && !t.fired && picking() && phase === 'race') useLatest(); });
+road.addEventListener('pointerup', (e) => { const t = touches.get(e.pointerId); if (t && !t.fired && picking()) doubleTap(); });
 for (const ev of ['pointerup', 'pointercancel']) road.addEventListener(ev, (e) => touches.delete(e.pointerId));
 
 // ───────── Carte: un tocco. Le trappole a corsia cadono nella corsia in cui ti trovi ─────────
 const nowS = () => performance.now() / 1000;
-// Moris: un tocco usa una carta sola, l'ultima raccolta
+// Moris: un doppio tocco (sull'icona in basso o sulla strada) usa una carta sola, l'ultima raccolta
+let lastTap = -1;
+function doubleTap() {
+  if (phase !== 'race') return;
+  const t = nowS();
+  if (t - lastTap < 0.4) { lastTap = -1; useLatest(); } else lastTap = t;
+}
 function useLatest() { const slot = match.runners[ME].hand.findLastIndex((c) => c); if (slot >= 0) playSlot(slot); }
 function playSlot(slot) {
   if (phase !== 'race') return;
@@ -293,6 +300,7 @@ $('hand').addEventListener('pointerdown', (e) => {
   const el = e.target.closest('.card');
   if (!el) return;
   e.preventDefault();
+  if (picking()) return doubleTap();
   playSlot(+el.dataset.slot);
 });
 
@@ -302,7 +310,7 @@ addEventListener('keydown', (e) => {
   else if (k === 'arrowright' || k === 'd') runAction({ type: 'lane', dir: 1 });
   else if (k === 'arrowup' || k === 'w' || k === ' ') runAction({ type: 'jump' });
   else if (k === 'arrowdown' || k === 's') runAction({ type: 'slide' });
-  else if (picking() && (k === 'enter' || k === '1')) { if (phase === 'race') useLatest(); }
+  else if (picking() && (k === 'enter' || k === '1')) { if (phase === 'race') useLatest(); } // sulla tastiera basta un tasto
   else if ('123'.includes(k) && k.length === 1) playSlot(+k - 1);
   else return;
   e.preventDefault();
@@ -339,7 +347,16 @@ function updateHud(now) {
   const me = match.runners[ME], rival = match.runners[RV], L = match.track.length, lane = Math.round(me.x);
   document.querySelectorAll('#hand .card').forEach((el, slot) => {
     const copy = me.hand[slot];
-    if (picking()) return; // Moris: nessun bottone
+    if (picking()) { // Moris: l'icona dell'ultima carta raccolta; un numerino dice quante ne ho in tutto
+      const held = me.hand.filter((c) => c), top = held[held.length - 1], key = top ? `${top.uid}:${held.length}` : '';
+      if (handShown[0] !== key) {
+        const fresh = top && (handShown[0] ?? '').split(':')[0] !== top.uid;
+        el.className = `card item${top ? ` ${CARDS[top.card].family}${fresh ? ' flash' : ''}` : ' empty'}`;
+        el.innerHTML = top ? `<span class="glyph">${GLYPH[top.card]}</span>${held.length > 1 ? `<span class="more">${held.length}</span>` : ''}` : '';
+        handShown[0] = key;
+      }
+      return;
+    }
     const card = CARDS[copy.card];
     const key = copy.uid + (card.shape === 'lane' ? `:${lane}` : '');
     if (handShown[slot] !== key) {
@@ -366,6 +383,10 @@ function updateHud(now) {
   $('status').innerHTML = `${match.t.toFixed(1)} s${picking() ? '' : `<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>`}
     <small>${kmh} km/h · slancio +${streak}%</small>
     <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${!picking() && now < ui.rivalNoteT ? ui.rivalNote : ''}</small>${net.on ? `<small>rete ${Math.round(net.rtt)} ms${LAG ? ` (finto +${LAG})` : ''} · correzioni ${net.ses.rollbacks}${net.left ? ' · rivale scollegato' : ''}</small>` : ''}`;
+  // Moris: del rivale si sa solo se sono primo o secondo
+  const place = $('place'), first = me.s >= rival.s;
+  place.hidden = !picking();
+  if (picking() && place.textContent !== (first ? '1' : '2')) { place.textContent = first ? '1' : '2'; place.className = first ? 'first' : 'second'; }
   const hint = $('turn-hint');
   if (inTurnZone(match, me)) {
     const d = match.track.turns[me.turnIdx].dir;

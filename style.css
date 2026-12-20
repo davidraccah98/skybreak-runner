@@ -134,7 +134,16 @@ button.primary:disabled { opacity: .35; }
 button:disabled { opacity: .4; }
 
 /* Versione Moris: niente carte, niente Mana, niente riquadro del rivale: lo schermo è tutto strada. */
-.mode-moris #rival-box, .mode-moris #mana, .mode-moris #hand { display: none; }
+.mode-moris #rival-box, .mode-moris #mana { display: none; }
+/* la carta raccolta: un'icona piccola, fissa in basso al centro */
+#hand .card.item { width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: 50%; left: calc(50% - var(--u) * 7.5); right: auto; top: auto; bottom: calc(var(--u) * 5); background: #0f172acc; overflow: visible; }
+#hand .card.item.empty { visibility: hidden; }
+#hand .card.item .glyph { inset: 0; font-size: calc(var(--u) * 8); }
+#hand .card.item .more { position: absolute; top: calc(var(--u) * -1); right: calc(var(--u) * -1); width: calc(var(--u) * 5.5); height: calc(var(--u) * 5.5); border-radius: 50%; display: grid; place-items: center; background: #5eead4; color: #04122b; font-weight: 900; font-size: calc(var(--u) * 3.2); }
+/* la posizione: 1 se sono davanti, 2 se sono dietro */
+#place { position: absolute; top: calc(var(--u) * 4); left: calc(var(--u) * 4); width: calc(var(--u) * 13); height: calc(var(--u) * 13); border-radius: 50%; display: grid; place-items: center; font-size: calc(var(--u) * 8); font-weight: 900; border: 2px solid; background: #0a0f24cc; text-shadow: 0 1px 3px #000; }
+#place.first { color: #5eead4; } #place.second { color: #fda4af; }
+.mirror #place { left: auto; right: calc(var(--u) * 4); }
 #mode-pick { display: flex; gap: calc(var(--u) * 2); }
 #mode-pick button { flex: 1; padding: calc(var(--u) * 3.5) 0; font-size: calc(var(--u) * 4.5); font-weight: 800; border-radius: calc(var(--u) * 3); border: 2px solid #ffffff33; background: #111a33; color: inherit; }
 #mode-pick button.on { background: #5eead4; color: #04122b; border-color: #5eead4; }
