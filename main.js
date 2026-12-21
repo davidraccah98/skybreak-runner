@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DUEL_CARDS, DUEL_DECK, duelSlot, DEFAULT_CONFIG, MODES, modeOf, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DUEL_CARDS, DUEL_DECK, DUEL_IDS, DUEL_GROUPS, validDuelDeck, duelSlot, DEFAULT_CONFIG, MODES, modeOf, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions, exportMatch,
   createSession, sessionAdvance, sessionLocal, sessionConfirm, sessionDrop, sessionEvents, sessionView, matchOutcome,
 } from './core/index.js';
@@ -26,6 +26,12 @@ try { if (!localStorage.getItem('runner-duello-first')) { opts.mode = 'duello'; 
 
 let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
+// il mazzo del Duello: due carte per gruppo, nell'ordine in cui le ho scelte (la prima è quella che il bottone mostra all'inizio)
+let duelDeck = [...DUEL_DECK];
+try { const d = JSON.parse(localStorage.getItem('runner-duel-deck') ?? 'null'); if (Array.isArray(d) && validDuelDeck(d)) duelDeck = d; } catch {}
+function randomDuelDeck() {
+  return DUEL_GROUPS.flatMap((g) => { const ids = DUEL_IDS.filter((id) => DUEL_CARDS[id].group === g); for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; } return ids.slice(0, 2); });
+}
 let rivalDeck = [];
 let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
 let gm = MODES.classica; // la versione della partita in corso: contro l'automatico la scelgo io, in rete chi crea la stanza
@@ -61,7 +67,11 @@ function drawDeckScreen() {
   $('options').innerHTML = OPTIONS.filter((o) => !fixedDeck() || !['layout', 'regen'].includes(o.key)).map((o) => `<div class="opt"><span>${o.label}</span><span class="seg">${o.values.map(([v, l], i) =>
     `<button data-opt="${o.key}" data-i="${i}" class="${opts[o.key] === v ? 'on' : ''}">${l}</button>`).join('')}</span></div>`).join('');
   $('deck-part').hidden = fixedDeck(); $('moris-note').hidden = opts.mode !== 'moris'; $('duel-note').hidden = opts.mode !== 'duello';
-  if (opts.mode === 'duello') $('duel-cards').innerHTML = DUEL_DECK.map((id, i) => `<div class="row"><span class="c">${GLYPH[id]}</span><span class="t">${DUEL_CARDS[id].name} <em>${['sempre', 'da dietro', 'da davanti'][i >> 1]} · ricarica ${DUEL_CARDS[id].cooldown} s</em><small>${DUEL_CARDS[id].text}</small></span></div>`).join('');
+  if (opts.mode === 'duello') $('duel-cards').innerHTML = DUEL_GROUPS.map((g, gi) => {
+    const ids = DUEL_IDS.filter((id) => DUEL_CARDS[id].group === g), mine = duelDeck.slice(gi * 2, gi * 2 + 2);
+    return `<h3>${['Sempre', 'Quando insegui', 'Quando sei in testa'][gi]} <small>${ids.length > 2 ? 'scegline due' : 'sono queste due'}</small></h3>` + ids.map((id) =>
+      `<div class="row${mine.includes(id) ? ' in' : ''}"><span class="c">${GLYPH[id]}</span><span class="t">${DUEL_CARDS[id].name} <em>ricarica ${DUEL_CARDS[id].cooldown} s</em><small>${DUEL_CARDS[id].text}</small></span>${ids.length > 2 ? `<button data-duel="${id}" class="${mine.includes(id) ? 'on' : ''}">${mine.includes(id) ? '✓' : '+'}</button>` : ''}</div>`).join('');
+  }).join('');
   $('go').disabled = !fixedDeck() && deck.length !== 6;
 }
 $('screen-deck').addEventListener('click', (e) => {
@@ -71,6 +81,11 @@ $('screen-deck').addEventListener('click', (e) => {
     if (b.dataset.d === '1' && deck.length < 6) deck.push(b.dataset.card);
     if (b.dataset.d === '-1' && deck.includes(b.dataset.card)) deck.splice(deck.indexOf(b.dataset.card), 1);
     localStorage.setItem('runner-deck', JSON.stringify(deck));
+  } else if (b.dataset.duel) { // una carta nuova prende il posto della più vecchia delle due del suo gruppo
+    const id = b.dataset.duel, gi = DUEL_GROUPS.indexOf(DUEL_CARDS[id].group), mine = duelDeck.slice(gi * 2, gi * 2 + 2);
+    if (mine.includes(id)) return;
+    duelDeck.splice(gi * 2, 2, mine[1], id);
+    localStorage.setItem('runner-duel-deck', JSON.stringify(duelDeck));
   } else if (b.dataset.mode) {
     opts.mode = b.dataset.mode;
     localStorage.setItem('runner-opts', JSON.stringify(opts));
@@ -182,7 +197,7 @@ function netStart(m) {
 function netAgain() { netSend({ t: 'again' }); $('again').textContent = 'Aspetto il rivale…'; $('again').disabled = true; }
 function netLeave() { if (net.room) netSend({ t: 'leave' }); net.room = ''; net.on = false; ME = 0; RV = 1; netStatus(''); }
 // nella versione Moris il mazzo non conta: se ne manda uno qualsiasi
-const netDeck = () => (opts.mode === 'duello' ? DUEL_DECK : deck.length === 6 ? deck : DEFAULT_DECK);
+const netDeck = () => (opts.mode === 'duello' ? duelDeck : deck.length === 6 ? deck : DEFAULT_DECK);
 $('net-create').addEventListener('click', () => (fixedDeck() || deck.length === 6) && netOpen(() => netSend({ t: 'create', mode: opts.mode, deck: netDeck(), version: DEFAULT_CONFIG.version })));
 $('net-join').addEventListener('click', () => {
   const code = $('net-code').value.trim().toUpperCase();
@@ -196,7 +211,7 @@ function start() {
   const seed = Math.floor(Math.random() * 1e6) + 1;
   ME = 0; RV = 1; net.on = false;
   gm = modeOf(opts.mode);
-  match = createMatch({ track: gm.track, decks: gm.config.duel ? [DUEL_DECK, DUEL_DECK] : [netDeck(), rivalDeck], seed, config: { ...gm.config, manaRegen: opts.regen } });
+  match = createMatch({ track: gm.track, decks: [netDeck(), gm.config.duel ? (rivalDeck = randomDuelDeck()) : rivalDeck], seed, config: { ...gm.config, manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
   begin();
   let n = 3;
@@ -236,7 +251,7 @@ function finish() {
     ['— di cui slancio azzerato', `${Math.round(me.stats.mStreak)} · ${Math.round(rival.stats.mStreak)}`],
     ['Metri guadagnati con il Buff', `${Math.round(me.stats.mBoost)} · ${Math.round(rival.stats.mBoost)}`],
     ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
-    ...(duel() ? [['Colpi presi (tu · rivale)', `${me.stats.struck} · ${rival.stats.struck}`], ['Sfiori (tu · rivale)', `${me.stats.grazes} · ${rival.stats.grazes}`], ['Urti fra voi due', me.stats.bumps], ['Scudi usati (tu · rivale)', `${me.stats.shieldsUsed} · ${rival.stats.shieldsUsed}`]]
+    ...(duel() ? [['Colpi presi (tu · rivale)', `${me.stats.struck} · ${rival.stats.struck}`], ['Sfiori (tu · rivale)', `${me.stats.grazes} · ${rival.stats.grazes}`], ['Urti fra voi due', me.stats.bumps], ['Scudi usati (tu · rivale)', `${me.stats.shieldsUsed} · ${rival.stats.shieldsUsed}`], ['Mazzo rivale', rival.deck.map((c) => DUEL_CARDS[c].name).join(', '), 'small']]
       : picking() ? [['Carte raccolte (tu · rivale)', `${me.got.length} · ${rival.got.length} su ${match.track.pickups.length}`]]
       : [['Mana speso (tu · rivale)', `${me.stats.manaSpent} · ${rival.stats.manaSpent}`], ['Mazzo rivale', rivalDeck.map((c) => CARDS[c].name).join(', '), 'small']]),
     ['Versione del gioco', gm.name],
@@ -325,7 +340,7 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ───────── Mano e HUD ─────────
 let handShown = [null, null, null];
-const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', placcatore: '🏃', zap: '🌩', barriera: '🚧', portale: '🚪' };
+const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', placcatore: '🏃', zap: '🌩', barriera: '🚧', portale: '🚪', rampino: '🪝', razzo: '🚀', fantasma: '👻' };
 // L'icona di una carta a corsia mostra dal vivo dove cadrebbe: la colonna accesa è la corsia in cui sei.
 function cardHTML(card, lane) {
   const on = (i) => card.rows?.includes(Math.floor(i / 3)) && (card.shape === 'wide' || i % 3 === lane);
@@ -390,7 +405,7 @@ function updateHud(now) {
   $('p-rival').style.width = solo() ? '0' : `${(rival.s / L) * 100}%`; // Moris: del rivale non si vede niente
   const gap = me.s - rival.s, fxs = [];
   if (match.t < me.shieldUntil) fxs.push('🛡 Scudo');
-  for (const m of me.mods) if (m.mult > 1) fxs.push(m.card === 'sfioro' ? '✨ Sfioro' : m.card === 'scatto' ? '⏩ Scatto' : '⚡ Buff'); else if (duel()) fxs.push(m.card === 'urto' ? '💥 Urto' : m.card === 'sorpasso' ? '↯ Superato' : '🐢 Rallentato');
+  for (const m of me.mods) if (m.mult > 1) fxs.push(m.card === 'sfioro' ? '✨ Sfioro' : m.card === 'scatto' ? '⏩ Scatto' : '⚡ Buff'); else if (duel()) fxs.push(m.mult === 0 ? '❄ Fermo' : m.card === 'urto' ? '💥 Urto' : m.card === 'sorpasso' ? '↯ Superato' : '🐢 Rallentato');
   if (match.t < me.fogUntil) fxs.push('🌫 Nebbia');
   if (match.t < me.stunUntil) fxs.push('🌩 Stordito');
   const grade = gradeAt(match.track, me.s);
@@ -421,7 +436,7 @@ function duelEvent(e) {
     if (mine) navigator.vibrate?.(15);
     else if (c.family === 'shot') { toast('In arrivo!', '#fb7185', 600); navigator.vibrate?.([40, 40, 40]); }
     else if (c.family !== 'defense' && c.family !== 'boost') navigator.vibrate?.(20);
-  } else if (e.type === 'struck') { if (mine) { toast('Preso!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(90); } else toast('Colpito!', '#e879f9', 900); }
+  } else if (e.type === 'struck') { if (mine) { toast({ palla: 'Fermo!', rampino: 'Agganciato!', razzo: 'Spostato!' }[e.card] ?? 'Preso!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(90); } else toast('Colpito!', '#e879f9', 900); }
   else if (e.type === 'shotmiss') toast(mine ? 'Evitato!' : 'Schivato', mine ? '#5eead4' : '#94a3b8', 500);
   else if (e.type === 'shield' && !mine) toast('Scudo del rivale', '#93c5fd');
   else if (e.type === 'bump') { toast('Urto!', '#fdba74', 500); navigator.vibrate?.(40); }
@@ -584,6 +599,8 @@ function drawEnv(o, d) {
     return;
   }
   quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 0, dn + 0.8), proj(X - w / 2, 0, dn + 0.8)], '#0007');
+  // Duello: una striscia a terra prima dell'ostacolo dice da lontano con che gesto si passa (ambra = salto, azzurro = scivolata)
+  if (duel() && d > 1) quad([proj(X - w / 2, 0, Math.max(d - 7, 0.3)), proj(X + w / 2, 0, Math.max(d - 7, 0.3)), proj(X + w / 2, 0, dn), proj(X - w / 2, 0, dn)], ENV_COLOR[o.kind] + '55');
   if (o.kind === 'low') { // barriera bassa: si salta
     post(X - w / 2 + 0.06, 0.95, dn, '#cbd5e1'); post(X + w / 2 - 0.06, 0.95, dn, '#cbd5e1');
     const a = proj(X - w / 2, 0.95, dn), b = proj(X + w / 2, 0.5, dn);
@@ -783,6 +800,14 @@ function render(now, dtReal, p = ME) {
         ctx.beginPath(); ctx.moveTo(g0.x - 0.14 * kk, g0.y - 0.45 * kk); ctx.lineTo(g0.x - 0.14 * kk + ph, g0.y); ctx.moveTo(g0.x + 0.14 * kk, g0.y - 0.45 * kk); ctx.lineTo(g0.x + 0.14 * kk - ph, g0.y); ctx.stroke();
         ctx.fillStyle = foe ? '#ef4444' : '#f87171'; ctx.beginPath(); ctx.roundRect(g0.x - 0.42 * kk, g0.y - 1.45 * kk, 0.84 * kk, 1.05 * kk, 0.16 * kk); ctx.fill();
         ctx.fillStyle = '#1f2937'; ctx.beginPath(); ctx.arc(g0.x, g0.y - 1.62 * kk, 0.22 * kk, 0, 7); ctx.fill();
+      } else if (k.card !== 'palla') { // gli altri colpi: un disco con il simbolo della carta e una scia
+        const b = proj(X, 0.9, d), br = b.k * 0.5, tail = proj(X, 0.9, d - 3);
+        ctx.globalAlpha = k.card === 'fantasma' ? 0.7 : 1;
+        ctx.strokeStyle = foe ? '#fca5a588' : '#e0f2fe88'; ctx.lineWidth = br * 0.9; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(tail.x, tail.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.fillStyle = foe ? '#7f1d1d' : '#0f172a'; ctx.strokeStyle = foe ? '#f87171' : '#e2e8f0'; ctx.lineWidth = Math.max(1.5, b.k * 0.07);
+        ctx.beginPath(); ctx.arc(b.x, b.y, br, 0, 7); ctx.fill(); ctx.stroke();
+        if (br > 4) { ctx.font = `${br * 1.2}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(GLYPH[k.card], b.x, b.y + br * 0.06); }
+        ctx.globalAlpha = 1;
       } else {
         const b = proj(X, 0.8, d), br = b.k * 0.42, tail = proj(X, 0.8, d - 2.5);
         ctx.strokeStyle = '#e0f2fe88'; ctx.lineWidth = br * 1.2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(tail.x, tail.y); ctx.lineTo(b.x, b.y); ctx.stroke();
@@ -903,7 +928,7 @@ function drawEdges(me, now) {
     else if (dR < -0.5) { tri(x, yBot, r, false, '#f472b6'); label(x, yBot - r - 2.4 * u, `${Math.round(-dR)} m`, '#fbcfe8'); }
   }
   for (const k of match.shots ?? []) {
-    if (k.target !== ME || k.passed) continue;
+    if (k.target !== ME || k.passed || DUEL_CARDS[k.card].back) continue; // quello che mi viene incontro lo vedo sulla strada
     const mineLane = Math.round(k.x) === Math.round(me.x), blink = Math.floor(now * 12) % 2, x = col(k.x), r = (3.2 + (mineLane ? 1.4 : 0)) * u;
     ctx.globalAlpha = mineLane ? (blink ? 1 : 0.55) : 0.6;
     tri(x, yBot + 5.5 * u, r, true, '#f43f5e'); tri(x, yBot + 5.5 * u + r * 1.1, r, true, '#f43f5e');

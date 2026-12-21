@@ -3,7 +3,7 @@
 
 import { CARDS, DUEL_CARDS, DUEL_DECK, validDuelDeck, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
-import { gradeAt, levelAt, fallAt, zoneAt } from './track.js';
+import { gradeAt, levelAt, fallAt, zoneAt, OBSTACLE_SHAPES } from './track.js';
 
 const EPS = 1e-9;
 
@@ -53,7 +53,7 @@ export function createMatch({ track, decks, seed = 1, config = {}, deal = null }
   const cfg = makeConfig(config);
   for (const d of decks) {
     if (d.length !== 6) throw new Error('Il mazzo ha sei copie');
-    for (const c of d) if (!CARDS[c]) throw new Error(`Carta sconosciuta: ${c}`);
+    for (const c of d) if (!CARDS[c] && !DUEL_CARDS[c]) throw new Error(`Carta sconosciuta: ${c}`);
   }
   return {
     cfg, track, seed, tick: 0, t: 0, over: false, winner: null,
@@ -177,9 +177,22 @@ function bump(state, r, o, p) {
   emit(state, 'bump', p);
 }
 // Un colpo arrivato a segno: lo Scudo lo annulla, altrimenti chi è preso rallenta. Non azzera lo slancio.
-function struck(state, r, p, card) {
+function struck(state, r, p, card, k) {
   if (state.t < r.shieldUntil) { r.shieldUntil = -1; r.stats.shieldsUsed++; emit(state, 'shield', p, { lethal: false, card: card.id }); return; }
-  r.mods.push({ mult: card.slow, until: state.t + card.slowTime, card: card.id });
+  const { cfg, track } = state, ow = state.runners[k.owner];
+  if (card.freeze) { r.mods.push({ mult: 0, until: state.t + card.freeze, card: card.id }); r.stunUntil = Math.max(r.stunUntil, state.t + card.freeze); }
+  if (card.slow) r.mods.push({ mult: card.slow, until: state.t + card.slowTime, card: card.id });
+  if (card.push) { // spostato di una corsia: verso il centro se è di lato, a caso se è al centro; non su un piano più alto
+    const from = r.lane, to = from === 1 ? (rnd(ow) < 0.5 ? 0 : 2) : 1;
+    if (levelAt(track, to, r.s) <= r.y + cfg.climb) r.lane = to;
+  }
+  if (card.hook && r.s > ow.s) { // chi ha lanciato si tira avanti: metà del distacco, o davanti se era vicino
+    const gap = r.s - ow.s, turn = track.turns[ow.turnIdx];
+    let to = gap <= card.hook.near ? r.s + card.hook.past : ow.s + gap / 2;
+    if (turn && !ow.turned) to = Math.min(to, turn.s - 1); // non oltre una svolta ancora da fare
+    to = Math.min(to, track.length - 0.5);
+    if (to > ow.s) { ow.s = to; ow.clearS = Math.max(ow.clearS, to); }
+  }
   r.stats.struck++;
   emit(state, 'struck', p, { card: card.id });
 }
@@ -190,7 +203,11 @@ function playDuel(state, p, slot) {
   const lane = Math.round(r.x); // la mira: la corsia in cui si trova chi gioca la carta
   if (card.family === 'defense') r.shieldUntil = state.t + card.duration;
   else if (card.family === 'boost') r.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
-  else if (card.family === 'shot') state.shots.push({ id: state.nextId++, owner: p, target: 1 - p, card: card.id, lane, x: lane, s: r.s, v: speedOf(state, r) + card.rel, until: state.t + card.life, passed: false, done: false });
+  else if (card.family === 'shot') {
+    const x = card.aim === 'side' ? (lane === 1 ? (rnd(r) < 0.5 ? 0 : 2) : 1) : card.aim === 'mirror' ? 2 - r.x : lane;
+    const v = card.back ? speedOf(state, r) * card.speedK : speedOf(state, r) + card.rel;
+    state.shots.push({ id: state.nextId++, owner: p, target: 1 - p, card: card.id, lane: Math.round(x), x, s: r.s, v, until: state.t + card.life, passed: false, done: false });
+  }
   else if (card.family === 'drop') state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s: r.s - card.back, len: cfg.trapLen, kind: card.kind, lane, mask: cardMask(card, lane), lethal: false, castAt: state.t, activeAt: state.t, until: state.t + card.life });
   else if (card.family === 'cloud') state.clouds.push({ id: state.nextId++, target: 1 - p, owner: p, s0: r.s - card.back, s1: r.s - card.back + card.len, until: state.t + card.life });
   r.duel.ready[q.i] = state.t + card.cooldown;
@@ -306,7 +323,8 @@ function stepRunner(state, p) {
     // non ci si rialza sotto qualcosa: la scivolata dura finché sopra c'è un ostacolo che colpirebbe chi sta in piedi
     if (sliding && r.slideT === 0 && cfg.slideHold) {
       const lane = Math.round(r.x), stand = 1 << (3 + lane), low = 1 << (6 + lane);
-      const over = (o) => o.s - 1 < r.s && r.s < o.s + o.len + 0.5 && (o.mask & stand) && !(o.mask & low);
+      const ahead = cfg.duel ? Math.max(1, speedOf(state, r) * cfg.slideAhead) : 1; // Duello: resta giù anche se l'ostacolo sta arrivando
+      const over = (o) => o.s - ahead < r.s && r.s < o.s + o.len + 0.5 && (o.mask & stand) && !(o.mask & low);
       if (track.obstacles.some(over) || state.traps.some((tr) => tr.target === p && over(tr))) r.slideT = dt;
     }
   }
@@ -360,11 +378,19 @@ function stepRunner(state, p) {
   const cell = cellOf(state, r), bit = 1 << cell, myLane = cell % 3, myRow = (cell - myLane) / 3;
   const touched = [];
   let grazed = false;
+  // Duello: sagome in metri. Di lato conta la posizione vera (anche a metà di un cambio di corsia); in altezza
+  // contano i piedi e la testa del corridore, più bassa in scivolata, rispetto al piano dell'ostacolo.
+  const boxHit = (o) => {
+    const B = cfg.box, sh = OBSTACLE_SHAPES[o.kind] ?? OBSTACLE_SHAPES.wall;
+    if (o.lane !== null && o.lane !== undefined && Math.abs(r.x - o.lane) * B.lane >= B.obHalf + B.half - B.tol) return false;
+    const feet = r.y - levelAt(track, o.lane ?? myLane, o.s + 0.01), top = feet + (myRow === 2 ? B.slide : B.stand);
+    return feet < sh.y1 - B.tol && top > sh.y0 + B.tol;
+  };
   const check = (o, isTrap) => {
     const m = Math.min(cfg.margin, o.len / 4);
     if (o.s + m >= r.s || o.s + o.len - m <= prevS || o.s < r.clearS) return;
     if (isTrap && state.t < o.activeAt) return;
-    if (o.mask & bit) touched.push(o);
+    if (cfg.duel ? boxHit(o) : o.mask & bit) touched.push(o);
     else if (cfg.duel && o.s + m >= prevS && o.lane !== null && o.lane !== undefined) {
       // Sfioro: sto entrando nel tratto dell'ostacolo senza toccarlo, e l'ho evitato all'ultimo
       const G = cfg.graze, t = state.t;
@@ -405,18 +431,22 @@ export function step(state) {
     bodies(state);
     // I colpi: avanzano lungo la strada; quando raggiungono il rivale lo prendono se è nella loro corsia.
     for (const k of state.shots) {
-      const tg = state.runners[k.target], c = DUEL_CARDS[k.card];
+      const tg = state.runners[k.target], ow = state.runners[k.owner], c = DUEL_CARDS[k.card];
       k.s += k.v * state.cfg.dt;
-      if (c.follows && !k.passed) { // segue la corsia del rivale, un po' più lento di un cambio corsia
-        const d = Math.round(tg.x) - k.x, stepX = state.cfg.dt / 0.2;
-        k.x = Math.abs(d) <= stepX ? Math.round(tg.x) : k.x + Math.sign(d) * stepX;
+      if (!k.passed) {
+        if (c.aim === 'mirror') k.x = 2 - ow.x; // specchia chi l'ha lanciato
+        else if (c.aim === 'follow') { // segue la corsia del rivale, finché non è troppo vicino
+          const ttc = Math.abs(tg.s - k.s) / Math.max(1, Math.abs(speedOf(state, tg) - k.v));
+          if (ttc > c.lock) { const d = Math.round(tg.x) - k.x, stepX = state.cfg.dt / 0.2; k.x = Math.abs(d) <= stepX ? Math.round(tg.x) : k.x + Math.sign(d) * stepX; }
+        }
         k.lane = Math.round(k.x);
       }
-      if (!k.passed && k.s >= tg.s - 0.5) {
+      if (!k.passed && (c.back ? k.s <= tg.s + 0.5 : k.s >= tg.s - 0.5)) {
         k.passed = true;
-        const over = c.jumpable && tg.y - groundOf(state, tg) > state.cfg.airThreshold;
+        // un salto lo evita solo se è partito all'ultimo: altrimenti salta anche lui
+        const over = c.jumpLate !== undefined && tg.y - groundOf(state, tg) > state.cfg.airThreshold && state.t - tg.jumpT <= c.jumpLate;
         if (tg.dead || tg.finished !== null || Math.round(tg.x) !== k.lane || over) emit(state, 'shotmiss', k.target, { card: k.card });
-        else { k.done = true; struck(state, tg, k.target, c); }
+        else { k.done = true; struck(state, tg, k.target, c, k); }
       }
       if (state.t >= k.until) k.done = true;
     }

@@ -2,7 +2,7 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.24',
+  version: 'runner-0.25',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
   cruise: 25, // velocità di crociera, m/s (90 km/h)
 
@@ -45,6 +45,14 @@ export const DEFAULT_CONFIG = {
   // Sfioro: evitare un ostacolo all'ultimo dà un piccolo scatto. lane: s al massimo fra lo swipe e l'ostacolo quando
   // lo si evita di lato; jump: lo stesso per il salto e la scivolata.
   graze: { lane: 0.22, jump: 0.13, mult: 1.2, time: 1 },
+  // Sagome in metri (Duello), al posto delle nove caselle. lane: larghezza di una corsia; half: mezza larghezza del
+  // corridore; obHalf: mezza larghezza di un ostacolo; stand, slide: altezza del corridore in piedi e in scivolata;
+  // tol: quanto le sagome possono sovrapporsi senza che sia un urto (bordi tolleranti). Le altezze degli ostacoli
+  // sono in OBSTACLE_SHAPES (track.ts).
+  box: { lane: 1.3, half: 0.3, obHalf: 0.6, stand: 1.8, slide: 0.6, tol: 0.12 },
+  // Scivolata tenuta: se la scivolata finirebbe ma un ostacolo da passare sotto, nella mia corsia, comincia entro
+  // slideAhead secondi, si resta giù finché non è passato. Così scivolare un po' presto non è un errore.
+  slideAhead: 0.5,
   // Rimonta: chi è dietro va più forte, in proporzione al distacco: niente fino a from metri, il massimo (mult) da
   // full metri in su. Senza, dopo un urto i due restano a più di cento metri e il duello non c'è (misurato il 21/12:
   // a tiro il 15% del tempo). Vicino non conta, quindi non fa superare: riporta solo a tiro. mult 1 = spenta.

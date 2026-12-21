@@ -4,6 +4,12 @@ const ROW_JUMP = 7, ROW_RUN = 7 << 3, ROW_SLIDE = 7 << 6;
 const col = (lane) => (1 << lane) | (1 << (3 + lane)) | (1 << (6 + lane));
 
 // Maschere degli ostacoli ambientali per una corsia.
+// Le sagome degli ostacoli, in metri sopra il piano della loro corsia: da y0 a y1. Larghezza: config box.obHalf.
+export const OBSTACLE_SHAPES = {
+  low: { y0: 0, y1: 0.95 }, // barriera bassa: si salta
+  high: { y0: 0.75, y1: 2.5 }, // portale: si passa sotto in scivolata
+  wall: { y0: 0, y1: 2.7 }, // muro: si cambia corsia
+};
 export const KIND_MASK = {
   low: (lane) => col(lane) & (ROW_RUN | ROW_SLIDE), // barriera bassa: si salta
   high: (lane) => col(lane) & (ROW_JUMP | ROW_RUN), // barriera sospesa: si passa in scivolata
