@@ -194,10 +194,13 @@ export const SAMPLE_TRACK = buildTrack({ id: 'campione-2', name: 'Pista campione
 // su cui bisogna essere saliti), ma si può sempre prendere senza urtare.
 const MORIS_REMOVED = new Set([95, 170, 235, 470, 655, 1050, 1420, 1865, 2062, 2140, 2295]);
 const OBSTACLE_KINDS = new Set(['low', 'high', 'wall']);
+const MORIS_ROAD = SAMPLE_ITEMS.filter((it) => !(OBSTACLE_KINDS.has(it.kind) && MORIS_REMOVED.has(it.s)));
+// Pista del Duello: la strada della Moris, senza carte da raccogliere (il mazzo si sceglie prima).
+export const DUEL_TRACK = buildTrack({ id: 'duello-1', name: 'Pista Duello', length: 2400, items: MORIS_ROAD });
 export const MORIS_TRACK = buildTrack({
   id: 'moris-1', name: 'Pista Moris', length: 2400,
   items: [
-    ...SAMPLE_ITEMS.filter((it) => !(OBSTACLE_KINDS.has(it.kind) && MORIS_REMOVED.has(it.s))),
+    ...MORIS_ROAD,
     { s: 110, kind: 'pickup', lane: 1, card: 'palla' }, // la prima è facile: serve a capire come funziona
     { s: 290, kind: 'pickup', lane: 0, card: 'zap' }, // sulla striscia veloce, con la barriera da saltare subito dopo
     { s: 455, kind: 'pickup', lane: 0, card: 'scudo' }, // nel terreno lento

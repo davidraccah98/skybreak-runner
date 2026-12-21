@@ -32,6 +32,29 @@ export const CARDS = {
     text: 'Un fulmine in una corsia a caso. Se è la sua, resta stordito 1 s.' },
 };
 
+// Carte del Duello (David, 21 dicembre). Sei carte in tre gruppi: 'always' sempre, 'behind' quando insegui, 'ahead'
+// quando sei in testa. Niente Mana: ogni carta ha la sua ricarica (cooldown, in secondi). CARTE DI PROVA.
+// family: 'defense' annulla il primo colpo entro duration secondi
+//         'boost'   più velocità per duration secondi
+//         'shot'    parte da chi la gioca e va in avanti nella sua corsia, rel m/s più veloce di lui, per life secondi.
+//                   follows: segue la corsia del rivale. jumpable: si evita stando in aria. Chi è preso va a slow
+//                   della sua velocità per slowTime secondi.
+//         'drop'    resta sulla strada back metri dietro chi la gioca, nella sua corsia, per life secondi: un ostacolo
+//         'cloud'   una nuvola su tutta la strada, da back metri dietro chi la gioca per len metri, per life secondi:
+//                   chi ci è dentro vede solo dist metri
+export const DUEL_CARDS = {
+  scudo: { id: 'scudo', name: 'Scudo', group: 'always', family: 'defense', duration: 2, cooldown: 9, text: 'Annulla il primo colpo entro 2 s.' },
+  scatto: { id: 'scatto', name: 'Scatto', group: 'always', family: 'boost', mult: 1.4, duration: 1.5, cooldown: 9, text: '+40% di velocità per 1,5 s: abbastanza per superare attraverso.' },
+  palla: { id: 'palla', name: 'Palla', group: 'behind', family: 'shot', look: 'snow', rel: 30, life: 1, slow: 0.55, slowTime: 1.2, cooldown: 5, text: 'Vola in avanti nella tua corsia, fino a 30 metri. Si evita cambiando corsia.' },
+  placcatore: { id: 'placcatore', name: 'Placcatore', group: 'behind', family: 'shot', look: 'tackle', rel: 14, life: 2.5, follows: true, jumpable: true, slow: 0.4, slowTime: 2, cooldown: 7, text: 'Corre in avanti e segue la corsia del rivale. Si evita saltando.' },
+  barriera: { id: 'barriera', name: 'Barriera', group: 'ahead', family: 'drop', kind: 'low', rows: [1, 2], back: 2, life: 6, cooldown: 5, text: 'Resta dietro di te, nella tua corsia. Si salta o si cambia corsia.' },
+  nebbia: { id: 'nebbia', name: 'Nebbia', group: 'ahead', family: 'cloud', back: 4, len: 60, life: 5, dist: 15, cooldown: 9, text: 'Una nuvola dietro di te: chi ci entra vede solo 15 metri.' },
+};
+export const DUEL_GROUPS = ['always', 'behind', 'ahead'];
+// Il mazzo del Duello: due carte per gruppo, nell'ordine dei gruppi.
+export const DUEL_DECK = ['scudo', 'scatto', 'palla', 'placcatore', 'barriera', 'nebbia'];
+export const validDuelDeck = (d) => d.length === 6 && d.every((c, i) => DUEL_CARDS[c]?.group === DUEL_GROUPS[i >> 1]);
+
 export const CARD_IDS = Object.keys(CARDS);
 export const DEFAULT_DECK = ['barriera', 'portale', 'palla', 'zap', 'scatto', 'scudo'];
 

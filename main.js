@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DEFAULT_CONFIG, MODES, modeOf, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DUEL_CARDS, DUEL_DECK, duelSlot, DEFAULT_CONFIG, MODES, modeOf, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions, exportMatch,
   createSession, sessionAdvance, sessionLocal, sessionConfirm, sessionDrop, sessionEvents, sessionView, matchOutcome,
 } from './core/index.js';
@@ -19,10 +19,10 @@ const OPTIONS = [
   { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
 ];
 const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
-const opts = { mode: 'moris', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
+const opts = { mode: 'duello', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
 try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
 // una volta sola: chi aveva già aperto il gioco parte comunque dalla versione Moris, che è quella in prova
-try { if (!localStorage.getItem('runner-moris-first')) { opts.mode = 'moris'; localStorage.setItem('runner-moris-first', '1'); } } catch {}
+try { if (!localStorage.getItem('runner-duello-first')) { opts.mode = 'duello'; localStorage.setItem('runner-duello-first', '1'); localStorage.setItem('runner-opts', JSON.stringify(opts)); } } catch {}
 
 let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
@@ -30,6 +30,9 @@ let rivalDeck = [];
 let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endTimer = 0;
 let gm = MODES.classica; // la versione della partita in corso: contro l'automatico la scelgo io, in rete chi crea la stanza
 const picking = () => !!gm.config.pickups; // versione Moris: carte raccolte sul percorso, niente mazzo né riquadro del rivale
+const duel = () => !!gm.config.duel; // versione Duello: due bottoni, sei carte in tre gruppi, ricarica
+const solo = () => picking() || duel(); // una visuale sola, con la camera vera e il rivale sulla strada
+const fixedDeck = () => opts.mode === 'moris' || opts.mode === 'duello'; // versioni in cui il mazzo non si sceglie (per ora)
 let ME = 0, RV = 1; // chi sono io nella partita: contro l'automatico sempre 0, in rete lo dice il server
 const fx = { flash: 0, flashColor: '#f43f5e', toastT: 0, bolts: [] }; // bolts: i fulmini da mostrare per un istante
 
@@ -54,12 +57,12 @@ function drawDeckScreen() {
   const counts = {};
   for (const c of rivalDeck) counts[c] = (counts[c] ?? 0) + 1;
   $('rival-deck').innerHTML = Object.entries(counts).map(([id, k]) => `<span>${CARDS[id].name}${k > 1 ? ` ×${k}` : ''}</span>`).join('');
-  $('mode-pick').innerHTML = [['moris', 'Moris'], ['classica', 'Classica']].map(([v, l]) => `<button data-mode="${v}" class="${opts.mode === v ? 'on' : ''}">${l}</button>`).join('');
-  $('options').innerHTML = OPTIONS.filter((o) => opts.mode !== 'moris' || !['layout', 'regen'].includes(o.key)).map((o) => `<div class="opt"><span>${o.label}</span><span class="seg">${o.values.map(([v, l], i) =>
+  $('mode-pick').innerHTML = [['duello', 'Duello'], ['moris', 'Moris'], ['classica', 'Classica']].map(([v, l]) => `<button data-mode="${v}" class="${opts.mode === v ? 'on' : ''}">${l}</button>`).join('');
+  $('options').innerHTML = OPTIONS.filter((o) => !fixedDeck() || !['layout', 'regen'].includes(o.key)).map((o) => `<div class="opt"><span>${o.label}</span><span class="seg">${o.values.map(([v, l], i) =>
     `<button data-opt="${o.key}" data-i="${i}" class="${opts[o.key] === v ? 'on' : ''}">${l}</button>`).join('')}</span></div>`).join('');
-  const moris = opts.mode === 'moris';
-  $('deck-part').hidden = moris; $('moris-note').hidden = !moris;
-  $('go').disabled = !moris && deck.length !== 6;
+  $('deck-part').hidden = fixedDeck(); $('moris-note').hidden = opts.mode !== 'moris'; $('duel-note').hidden = opts.mode !== 'duello';
+  if (opts.mode === 'duello') $('duel-cards').innerHTML = DUEL_DECK.map((id, i) => `<div class="row"><span class="c">${GLYPH[id]}</span><span class="t">${DUEL_CARDS[id].name} <em>${['sempre', 'da dietro', 'da davanti'][i >> 1]} · ricarica ${DUEL_CARDS[id].cooldown} s</em><small>${DUEL_CARDS[id].text}</small></span></div>`).join('');
+  $('go').disabled = !fixedDeck() && deck.length !== 6;
 }
 $('screen-deck').addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -179,8 +182,8 @@ function netStart(m) {
 function netAgain() { netSend({ t: 'again' }); $('again').textContent = 'Aspetto il rivale…'; $('again').disabled = true; }
 function netLeave() { if (net.room) netSend({ t: 'leave' }); net.room = ''; net.on = false; ME = 0; RV = 1; netStatus(''); }
 // nella versione Moris il mazzo non conta: se ne manda uno qualsiasi
-const netDeck = () => (deck.length === 6 ? deck : DEFAULT_DECK);
-$('net-create').addEventListener('click', () => (opts.mode === 'moris' || deck.length === 6) && netOpen(() => netSend({ t: 'create', mode: opts.mode, deck: netDeck(), version: DEFAULT_CONFIG.version })));
+const netDeck = () => (opts.mode === 'duello' ? DUEL_DECK : deck.length === 6 ? deck : DEFAULT_DECK);
+$('net-create').addEventListener('click', () => (fixedDeck() || deck.length === 6) && netOpen(() => netSend({ t: 'create', mode: opts.mode, deck: netDeck(), version: DEFAULT_CONFIG.version })));
 $('net-join').addEventListener('click', () => {
   const code = $('net-code').value.trim().toUpperCase();
   if (code.length !== 4) return netStatus('Il codice ha quattro lettere.');
@@ -193,7 +196,7 @@ function start() {
   const seed = Math.floor(Math.random() * 1e6) + 1;
   ME = 0; RV = 1; net.on = false;
   gm = modeOf(opts.mode);
-  match = createMatch({ track: gm.track, decks: [netDeck(), rivalDeck], seed, config: { ...gm.config, manaRegen: opts.regen } });
+  match = createMatch({ track: gm.track, decks: gm.config.duel ? [DUEL_DECK, DUEL_DECK] : [netDeck(), rivalDeck], seed, config: { ...gm.config, manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
   begin();
   let n = 3;
@@ -213,7 +216,8 @@ function begin() {
   for (const v of VIEWS) { Object.assign(v.cam, newCam()); Object.assign(v.pose, newPose()); v.rot = 0; }
   app.className = `layout-${opts.layout}${opts.mirror ? ' mirror' : ''} mode-${gm.id}`;
   // Moris: una sola icona fissa in basso, quella della carta che il doppio tocco userebbe
-  $('hand').innerHTML = picking() ? '<button class="card item empty" data-slot="0"></button>' : match.runners[ME].hand.map((_, s) => `<button class="card" data-slot="${s}"></button>`).join('');
+  // Duello: due bottoni rotondi sull'arco nell'angolo in basso a sinistra (0 = fisso, 1 = dipende dalla posizione)
+  $('hand').innerHTML = duel() ? [0, 1].map((s) => `<button class="card ab" data-slot="${s}"></button>`).join('') : picking() ? '<button class="card item empty" data-slot="0"></button>' : match.runners[ME].hand.map((_, s) => `<button class="card" data-slot="${s}"></button>`).join('');
   handShown = [null, null, null];
   $('rival-label').textContent = net.on ? 'RIVALE · IN RETE' : 'RIVALE';
   show('count');
@@ -232,7 +236,8 @@ function finish() {
     ['— di cui slancio azzerato', `${Math.round(me.stats.mStreak)} · ${Math.round(rival.stats.mStreak)}`],
     ['Metri guadagnati con il Buff', `${Math.round(me.stats.mBoost)} · ${Math.round(rival.stats.mBoost)}`],
     ['Carte giocate (tu · rivale)', `${me.stats.cardsPlayed} · ${rival.stats.cardsPlayed}`],
-    ...(picking() ? [['Carte raccolte (tu · rivale)', `${me.got.length} · ${rival.got.length} su ${match.track.pickups.length}`]]
+    ...(duel() ? [['Colpi presi (tu · rivale)', `${me.stats.struck} · ${rival.stats.struck}`], ['Sfiori (tu · rivale)', `${me.stats.grazes} · ${rival.stats.grazes}`], ['Urti fra voi due', me.stats.bumps], ['Scudi usati (tu · rivale)', `${me.stats.shieldsUsed} · ${rival.stats.shieldsUsed}`]]
+      : picking() ? [['Carte raccolte (tu · rivale)', `${me.got.length} · ${rival.got.length} su ${match.track.pickups.length}`]]
       : [['Mana speso (tu · rivale)', `${me.stats.manaSpent} · ${rival.stats.manaSpent}`], ['Mazzo rivale', rivalDeck.map((c) => CARDS[c].name).join(', '), 'small']]),
     ['Versione del gioco', gm.name],
     ['Carte rifiutate', ui.refused],
@@ -348,6 +353,16 @@ function updateHud(now) {
   const me = match.runners[ME], rival = match.runners[RV], L = match.track.length, lane = Math.round(me.x);
   document.querySelectorAll('#hand .card').forEach((el, slot) => {
     const copy = me.hand[slot];
+    if (duel()) { // la carta che il bottone mostra adesso e quanto manca alla sua ricarica (l'anello)
+      const q = duelSlot(match, ME, slot), left = Math.max(0, q.readyAt - match.t);
+      if (handShown[slot] !== q.id) {
+        el.className = `card ab g-${q.card.group}`; el.innerHTML = `<span class="glyph">${GLYPH[q.id]}</span>`;
+        if (handShown[slot]) { void el.offsetWidth; el.classList.add('flash'); }
+        handShown[slot] = q.id;
+      }
+      el.style.setProperty('--cd', (left / q.card.cooldown).toFixed(3)); el.classList.toggle('wait', left > 0);
+      return;
+    }
     if (picking()) { // Moris: l'icona dell'ultima carta raccolta; un numerino dice quante ne ho in tutto
       const held = me.hand.filter((c) => c), top = held[held.length - 1], key = top ? `${top.uid}:${held.length}` : '';
       if (handShown[0] !== key) {
@@ -372,22 +387,22 @@ function updateHud(now) {
   $('mana-fill').style.transform = `scaleX(${me.mana / match.cfg.manaMax})`;
   $('mana-num').textContent = Math.floor(me.mana + 1e-9);
   $('p-me').style.width = `${(me.s / L) * 100}%`;
-  $('p-rival').style.width = picking() ? '0' : `${(rival.s / L) * 100}%`; // Moris: del rivale non si vede niente
+  $('p-rival').style.width = solo() ? '0' : `${(rival.s / L) * 100}%`; // Moris: del rivale non si vede niente
   const gap = me.s - rival.s, fxs = [];
   if (match.t < me.shieldUntil) fxs.push('🛡 Scudo');
-  for (const m of me.mods) if (m.mult > 1) fxs.push('⚡ Buff');
+  for (const m of me.mods) if (m.mult > 1) fxs.push(m.card === 'sfioro' ? '✨ Sfioro' : m.card === 'scatto' ? '⏩ Scatto' : '⚡ Buff'); else if (duel()) fxs.push(m.card === 'urto' ? '💥 Urto' : m.card === 'sorpasso' ? '↯ Superato' : '🐢 Rallentato');
   if (match.t < me.fogUntil) fxs.push('🌫 Nebbia');
   if (match.t < me.stunUntil) fxs.push('🌩 Stordito');
   const grade = gradeAt(match.track, me.s);
   if (fallAt(match.track, me.s)) fxs.push('▼ Caduta libera'); else if (grade > 0.01) fxs.push('▲ Salita'); else if (grade < -0.01) fxs.push('▼ Discesa');
   const kmh = Math.round(speedOf(match, me) * 3.6), streak = Math.round((streakOf(match, me) - 1) * 100);
-  $('status').innerHTML = `${match.t.toFixed(1)} s${picking() ? '' : `<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>`}
+  $('status').innerHTML = `${match.t.toFixed(1)} s${solo() ? '' : `<small>${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(0)} m</small>`}
     <small>${kmh} km/h · slancio +${streak}%</small>
-    <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${!picking() && now < ui.rivalNoteT ? ui.rivalNote : ''}</small>${net.on ? `<small>rete ${Math.round(net.rtt)} ms${LAG ? ` (finto +${LAG})` : ''} · correzioni ${net.ses.rollbacks}${net.left ? ' · rivale scollegato' : ''}</small>` : ''}`;
+    <small>${fxs.join(' · ')}</small><small style="color:#fda4af">${!solo() && now < ui.rivalNoteT ? ui.rivalNote : ''}</small>${net.on ? `<small>rete ${Math.round(net.rtt)} ms${LAG ? ` (finto +${LAG})` : ''} · correzioni ${net.ses.rollbacks}${net.left ? ' · rivale scollegato' : ''}</small>` : ''}`;
   // Moris: del rivale si sa solo se sono primo o secondo
   const place = $('place'), first = me.s >= rival.s;
-  place.hidden = !picking();
-  if (picking() && place.textContent !== (first ? '1' : '2')) { place.textContent = first ? '1' : '2'; place.className = first ? 'first' : 'second'; }
+  place.hidden = !solo();
+  if (solo() && place.textContent !== (first ? '1' : '2')) { place.textContent = first ? '1' : '2'; place.className = first ? 'first' : 'second'; }
   const hint = $('turn-hint');
   if (inTurnZone(match, me)) {
     const d = match.track.turns[me.turnIdx].dir;
@@ -398,9 +413,27 @@ function updateHud(now) {
 function toast(text, color = '#fff', ms = 700) { const t = $('toast'); t.textContent = text; t.style.color = color; fx.toastT = nowS() + ms / 1000; }
 function flash(color) { fx.flash = 1; fx.flashColor = color; }
 
+// Duello: ogni cosa che si fa al rivale, o che lui fa a me, ha una risposta a schermo. Restituisce true se l'ha gestito.
+function duelEvent(e) {
+  const mine = e.p === ME;
+  if (e.type === 'card') {
+    const c = DUEL_CARDS[e.card];
+    if (mine) navigator.vibrate?.(15);
+    else if (c.family === 'shot') { toast('In arrivo!', '#fb7185', 600); navigator.vibrate?.([40, 40, 40]); }
+    else if (c.family !== 'defense' && c.family !== 'boost') navigator.vibrate?.(20);
+  } else if (e.type === 'struck') { if (mine) { toast('Preso!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(90); } else toast('Colpito!', '#e879f9', 900); }
+  else if (e.type === 'shotmiss') toast(mine ? 'Evitato!' : 'Schivato', mine ? '#5eead4' : '#94a3b8', 500);
+  else if (e.type === 'shield' && !mine) toast('Scudo del rivale', '#93c5fd');
+  else if (e.type === 'bump') { toast('Urto!', '#fdba74', 500); navigator.vibrate?.(40); }
+  else if (e.type === 'pass') toast(mine ? 'Attraverso!' : 'Superato!', mine ? '#5eead4' : '#fda4af');
+  else if (e.type === 'graze') { if (mine) { toast('Sfioro! +20%', '#a7f3d0', 600); navigator.vibrate?.(15); } }
+  else return false;
+  return true;
+}
 function onEvents(events, now) {
   for (const e of events) {
     if (e.type === 'hit' && e.p === ME) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : e.what === 'placcatore' ? 'Placcato!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
+    else if (duel() && duelEvent(e)) continue;
     else if (e.p === RV && picking() && e.type !== 'over') continue; // Moris: del rivale non si vede e non si sa niente
     else if (e.type === 'hit' && e.p === RV && CARDS[e.what]) toast('Colpito!', '#e879f9');
     else if (e.type === 'shield' && e.p === ME) { toast('Scudo!', '#60a5fa'); flash('#60a5fa'); }
@@ -409,7 +442,7 @@ function onEvents(events, now) {
     else if (e.type === 'zap') {
       fx.bolts.push({ p: e.p, lane: e.lane, until: now + 0.35 });
       if (e.p === ME) { flash('#fde047'); if (e.hit && !e.shield) { toast('Stordito!', '#fde047', 900); navigator.vibrate?.(120); } }
-      else if (!picking()) toast(e.shield ? 'Fulmine sullo Scudo' : e.hit ? 'Fulmine a segno!' : 'Fulmine a vuoto', e.hit && !e.shield ? '#fde047' : '#94a3b8');
+      else if (!solo()) toast(e.shield ? 'Fulmine sullo Scudo' : e.hit ? 'Fulmine a segno!' : 'Fulmine a vuoto', e.hit && !e.shield ? '#fde047' : '#94a3b8');
     }
     else if (e.type === 'snowlock' && e.p === ME) { toast(e.card === 'placcatore' ? 'Scansati!' : 'Spostati!', '#bae6fd', 500); navigator.vibrate?.(40); }
     else if (e.type === 'snowmiss' && e.p === RV) toast(`${CARDS[e.card].name}: schivato`, '#94a3b8');
@@ -444,8 +477,8 @@ function resize() {
   const b = rv.getBoundingClientRect();
   rv.width = Math.max(1, b.width * dpr); rv.height = Math.max(1, b.height * dpr); rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   // Moris: visuale bassa e ravvicinata, quasi in prima persona (poco sopra la testa del corridore, orizzonte a metà schermo)
-  CAM_BACK = picking() ? LOW_VIEW.back : 9; rig.set = false;
-  Object.assign(VIEWS[0], { ctx: mainCtx, W: w, H: h, view: picking() ? makeView(w, h, LOW_VIEW.width, LOW_VIEW.feet, LOW_VIEW.horizon) : makeView(w, h, 0.82, 0.69, 0.25) });
+  CAM_BACK = solo() ? LOW_VIEW.back : 9; rig.set = false;
+  Object.assign(VIEWS[0], { ctx: mainCtx, W: w, H: h, view: solo() ? makeView(w, h, LOW_VIEW.width, LOW_VIEW.feet, LOW_VIEW.horizon) : makeView(w, h, 0.82, 0.69, 0.25) });
   Object.assign(VIEWS[1], { ctx: rctx, W: b.width, H: b.height, view: makeView(b.width, b.height, 0.78, 0.88, 0.3) });
   use(0);
 }
@@ -668,7 +701,7 @@ function render(now, dtReal, p = ME) {
   cam.zoom += (1 - 0.14 * clamp(speedOf(match, me) / match.cfg.cruise - 1, -0.4, 1.2) - cam.zoom) * Math.min(1, dtReal * 2.5);
   cam.roll += ((me.x - me.lane) * 0.05 - cam.roll) * Math.min(1, dtReal * 10); // si inclina verso la corsia in cui si va
   view.horizon = H * (view.h0 + 0.2 * fallK); view.camH = (view.feet - view.horizon) / (view.k0 * cam.zoom);
-  const low = picking() && p === ME; // Moris: la visuale è vicina, quindi segue il personaggio in tutto
+  const low = solo() && p === ME; // Moris: la visuale è vicina, quindi segue il personaggio in tutto
   view.camX += (laneX(ease(me.x)) * (low ? LOW_VIEW.followX : 0.72) - view.camX) * Math.min(1, dtReal * (low ? 16 : 9));
   const myGround = groundOf(match, me); // la visuale segue il piano su cui si corre e, un po', il salto
   // in un volo lungo (dirupo) scende insieme al corridore, senza lasciarlo uscire dall'inquadratura
@@ -704,11 +737,11 @@ function render(now, dtReal, p = ME) {
   const fog = match.t < me.fogUntil ? clamp(Math.min(match.t - (me.fogUntil - CARDS.nebbia.duration), me.fogUntil - match.t) / 0.4, 0, 1) : 0;
   if (fog > 0) far = Math.min(far, CARDS.nebbia.dist + (FAR - CARDS.nebbia.dist) * (1 - fog));
   // nella visuale bassa il corridore è un po' trasparente: così non nasconde quello che ha davanti nella sua corsia
-  const items = [{ d: 0, draw: () => { if (picking() && p === ME) ctx.globalAlpha = 0.6; drawRunner(me, now, dtReal); ctx.globalAlpha = 1; } }];
+  const items = [{ d: 0, draw: () => { if (solo() && p === ME) ctx.globalAlpha = 0.6; drawRunner(me, now, dtReal); ctx.globalAlpha = 1; } }];
   const zoneTurn = turn && !me.turned ? turn : null;
   // Moris: il rivale corre sulla stessa strada e lo si vede quando è a portata di sguardo, davanti o appena dietro.
   // È solo un'immagine: non ci si urta. Il corpo rosa lo distingue da me.
-  if (picking() && p === ME) {
+  if (solo() && p === ME) {
     const rv2 = match.runners[RV], dR = rv2.s - s;
     if (!rv2.dead && rv2.finished === null && dR > near + 0.6 && dR < far) items.push({ d: dR + 0.002, draw: () => {
       const mine = pose; pose = VIEWS[1].pose;
@@ -737,6 +770,32 @@ function render(now, dtReal, p = ME) {
       }
       ctx.globalAlpha = 1; LIFT = 0;
     } });
+  }
+  // Duello: i colpi in volo si vedono sulla strada, i miei che vanno avanti e i suoi che arrivano da dietro
+  for (const k of match.shots ?? []) {
+    const d = k.s - s; if (d < near + 0.6 || d > far) continue;
+    items.push({ d: d + 0.001, draw: () => lifted(levelAt(track, Math.round(k.x), k.s), () => {
+      const X = laneX(k.x), g0 = proj(X, 0, d), kk = g0.k, foe = k.target === p;
+      ctx.fillStyle = '#0008'; ctx.beginPath(); ctx.ellipse(g0.x, g0.y, kk * 0.45, kk * 0.12, 0, 0, 7); ctx.fill();
+      if (k.card === 'placcatore') {
+        const ph = Math.sin(now * 22) * 0.2 * kk;
+        ctx.strokeStyle = '#7f1d1d'; ctx.lineWidth = 0.15 * kk; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(g0.x - 0.14 * kk, g0.y - 0.45 * kk); ctx.lineTo(g0.x - 0.14 * kk + ph, g0.y); ctx.moveTo(g0.x + 0.14 * kk, g0.y - 0.45 * kk); ctx.lineTo(g0.x + 0.14 * kk - ph, g0.y); ctx.stroke();
+        ctx.fillStyle = foe ? '#ef4444' : '#f87171'; ctx.beginPath(); ctx.roundRect(g0.x - 0.42 * kk, g0.y - 1.45 * kk, 0.84 * kk, 1.05 * kk, 0.16 * kk); ctx.fill();
+        ctx.fillStyle = '#1f2937'; ctx.beginPath(); ctx.arc(g0.x, g0.y - 1.62 * kk, 0.22 * kk, 0, 7); ctx.fill();
+      } else {
+        const b = proj(X, 0.8, d), br = b.k * 0.42, tail = proj(X, 0.8, d - 2.5);
+        ctx.strokeStyle = '#e0f2fe88'; ctx.lineWidth = br * 1.2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(tail.x, tail.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.fillStyle = foe ? '#fecaca' : '#f8fafc'; ctx.beginPath(); ctx.arc(b.x, b.y, br, 0, 7); ctx.fill();
+        ctx.fillStyle = '#bae6fd'; ctx.beginPath(); ctx.arc(b.x - br * 0.25, b.y - br * 0.25, br * 0.45, 0, 7); ctx.fill();
+      }
+    }) });
+  }
+  // la nuvola di Nebbia davanti a me: un muro chiaro su tutta la strada, finché non ci entro
+  for (const c of match.clouds ?? []) {
+    if (c.target !== p || s >= c.s0 || c.s0 - s > far) continue;
+    const d0 = c.s0 - s;
+    items.push({ d: d0, draw: () => lifted(levelAt(track, null, c.s0), () => box(0, ROAD_HALF * 2, 0, 3.4, d0, 1.5, '#cbd5e1', 0.92)) });
   }
   for (const rp of track.ramps) {
     const d = rp.s - s; if (!visible(d, rp.len)) continue;
@@ -826,7 +885,31 @@ function render(now, dtReal, p = ME) {
     for (let i = 0; i < 10; i++) { const x = ((i * 97 + now * 900) % (W * 1.2)) - W * 0.1, y = (i * 53) % H; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (x - W / 2) * 0.12, y + (y - view.horizon) * 0.12); ctx.stroke(); }
   }
   ctx.restore();
+  if (duel() && p === ME) drawEdges(me, now);
   if (p === ME && fx.flash > 0.02) { ctx.globalAlpha = fx.flash * 0.45; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; fx.flash *= Math.exp(-dtReal * 7); }
+}
+
+// Duello: i segni sul bordo. Tre colonne, una per corsia. In alto il rivale quando è davanti e troppo lontano per
+// vederlo bene; in basso quando è dietro. Più è vicino, più il segno è grande. Un colpo in arrivo è un segno rosso
+// in basso nella sua corsia, che lampeggia: acceso pieno se è la corsia in cui sono.
+function drawEdges(me, now) {
+  const rv2 = match.runners[RV], dR = rv2.s - me.s, u = W / 100;
+  const col = (x) => W / 2 + (x - 1) * W * 0.18, yTop = H * 0.15, yBot = H - 31 * u;
+  const tri = (x, y, r, up, color) => { ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(x, y + (up ? -r : r)); ctx.lineTo(x - r, y + (up ? r * 0.7 : -r * 0.7)); ctx.lineTo(x + r, y + (up ? r * 0.7 : -r * 0.7)); ctx.closePath(); ctx.fill(); };
+  const label = (x, y, text, color) => { ctx.font = `800 ${3.2 * u}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineWidth = 3; ctx.strokeStyle = '#020617'; ctx.strokeText(text, x, y); ctx.fillStyle = color; ctx.fillText(text, x, y); };
+  if (!rv2.dead && rv2.finished === null) {
+    const near = 1 - Math.min(1, Math.abs(dR) / 120), r = (2 + 2.6 * near) * u, x = col(ease(rv2.x));
+    if (dR > 35) { tri(x, yTop, r, true, '#f472b6'); label(x, yTop + r + 2.4 * u, `${Math.round(dR)} m`, '#fbcfe8'); }
+    else if (dR < -0.5) { tri(x, yBot, r, false, '#f472b6'); label(x, yBot - r - 2.4 * u, `${Math.round(-dR)} m`, '#fbcfe8'); }
+  }
+  for (const k of match.shots ?? []) {
+    if (k.target !== ME || k.passed) continue;
+    const mineLane = Math.round(k.x) === Math.round(me.x), blink = Math.floor(now * 12) % 2, x = col(k.x), r = (3.2 + (mineLane ? 1.4 : 0)) * u;
+    ctx.globalAlpha = mineLane ? (blink ? 1 : 0.55) : 0.6;
+    tri(x, yBot + 5.5 * u, r, true, '#f43f5e'); tri(x, yBot + 5.5 * u + r * 1.1, r, true, '#f43f5e');
+    ctx.globalAlpha = 1;
+    label(x, yBot + 5.5 * u - r - 2.2 * u, GLYPH[k.card], '#fff');
+  }
 }
 
 // ───────── Ciclo ─────────
@@ -855,11 +938,11 @@ function frame(ms) {
       onEvents(drainEvents(match), now);
       if (match.over && now >= endTimer) finish();
     }
-    if (!picking() && (rv.width < 4 || !VIEWS[1].W)) resize(); // nella Moris il riquadro del rivale non c'è: rifare la visuale a ogni fotogramma la azzererebbe
+    if (!solo() && (rv.width < 4 || !VIEWS[1].W)) resize(); // nella Moris il riquadro del rivale non c'è: rifare la visuale a ogni fotogramma la azzererebbe
     render(now, dtReal, ME);
     // la visuale del rivale, in piccolo. In rete la disegno com'era qualche istante fa: è il suo passato certo,
     // non la previsione di dove sarebbe senza i comandi che devono ancora arrivare.
-    if (!picking()) {
+    if (!solo()) {
       const live = match;
       if (net.on) match = sessionView(net.ses, net.delay);
       use(1); render(now, dtReal, RV); use(0);

@@ -1,7 +1,7 @@
 // La simulazione del Runner: pura, a passi fissi, riproducibile dal seme e dal registro dei comandi.
 // Nessuna grafica qui dentro. Regole in docs/giochi/02_Runner.md; i punti provvisori sono marcati PROVA.
 
-import { CARDS, cardMask } from './cards.js';
+import { CARDS, DUEL_CARDS, DUEL_DECK, validDuelDeck, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
 import { gradeAt, levelAt, fallAt, zoneAt } from './track.js';
 
@@ -30,7 +30,15 @@ function makeRunner(id, deck, seed, cfg, deal) {
     // persi sotto Zavorra, guadagnati con lo Scatto. Velocità senza urti né carte − persi + guadagnati = velocità reale.
     stats: { hits: 0, turnsMissed: 0, cardsPlayed: 0, manaSpent: 0, shieldsUsed: 0, mStreak: 0, mHit: 0, mPenalty: 0, mBoost: 0 },
   };
-  if (cfg.pickups) { r.hand = Array(cfg.pickupSlots).fill(null); r.got = []; } // si parte a mani vuote
+  if (cfg.duel) {
+    // Duello: niente mano. deck = le sei carte (due per gruppo); idx = quale delle due mostra ogni gruppo;
+    // ready = l'istante in cui ogni carta torna pronta. Un mazzo non valido per il Duello diventa quello di base.
+    r.deck = validDuelDeck(deck) ? [...deck] : [...DUEL_DECK];
+    r.duel = { idx: [0, 0, 0], ready: Array(6).fill(cfg.duelStart) };
+    r.lane = r.x = id === 0 ? 0 : 2; // si parte affiancati, non uno dentro l'altro
+    r.dodgeT = -1; r.dodgeFrom = -1; r.jumpT = -1; r.slideAt = -1; r.grazeT = -1; r.ps = 0;
+    r.stats.struck = 0; r.stats.grazes = 0; r.stats.bumps = 0;
+  } else if (cfg.pickups) { r.hand = Array(cfg.pickupSlots).fill(null); r.got = []; } // si parte a mani vuote
   else if (deal) { r.hand = deal.hand.map((uid) => copies.find((c) => c.uid === uid)); r.reserve = deal.reserve.map((uid) => copies.find((c) => c.uid === uid)); }
   else {
     // Mano iniziale casuale: tre copie senza reinserimento, nessuna sostituzione.
@@ -50,7 +58,7 @@ export function createMatch({ track, decks, seed = 1, config = {}, deal = null }
   return {
     cfg, track, seed, tick: 0, t: 0, over: false, winner: null,
     runners: [makeRunner(0, decks[0], seed * 7919 + 1, cfg, deal?.[0]), makeRunner(1, decks[1], seed * 104729 + 2, cfg, deal?.[1])],
-    traps: [], strikes: [], nextId: 1, events: [], log: [],
+    traps: [], strikes: [], shots: [], clouds: [], bodyFree: -1, bumpAt: -1, nextId: 1, events: [], log: [],
   };
 }
 
@@ -72,6 +80,10 @@ export function speedParts(state, r) {
   if (r.hitAt >= 0) {
     const k = (state.t - r.hitAt - cfg.hit.stun) / cfg.hit.recover;
     hit = k <= 0 ? cfg.hit.slow : k >= 1 ? 1 : cfg.hit.slow + (1 - cfg.hit.slow) * k;
+  }
+  if (state.cfg.duel) { // rimonta: chi è dietro e lontano va più forte
+    const o = state.runners[1 - r.id], C = state.cfg.chase;
+    if (!o.dead && o.finished === null) up *= 1 + (C.mult - 1) * Math.min(1, Math.max(0, (o.s - r.s - C.from) / (C.full - C.from)));
   }
   return { base, streak: streakOf(state, r), up, down, hit };
 }
@@ -103,7 +115,7 @@ export function act(state, p, a) {
   const r = state.runners[p];
   if (state.over || r.dead || r.finished !== null) return { ok: false, reason: 'gara finita' };
   state.log.push({ tick: state.tick, p, a });
-  if (a.type === 'card') return playCard(state, p, a.slot);
+  if (a.type === 'card') return state.cfg.duel ? playDuel(state, p, a.slot) : playCard(state, p, a.slot);
   if (isStunned(state, r)) return { ok: false, reason: 'urto' };
   const { cfg } = state;
   if (a.type === 'lane') {
@@ -119,20 +131,91 @@ export function act(state, p, a) {
     if (lane === r.lane) return { ok: false, reason: 'bordo' }; // PROVA: swipe contro il muro laterale senza effetto
     // una corsia più alta si prende solo saltando: da terra lo swipe non ha effetto e non costa nulla
     if (levelAt(state.track, lane, r.s) > r.y + cfg.climb) return { ok: false, reason: 'gradino' };
+    if (cfg.duel) {
+      // di fianco c'è il rivale: si rimbalza nella propria corsia e si rallenta tutti e due
+      const o = state.runners[1 - p];
+      if (!o.dead && o.finished === null && Math.round(o.x) === lane && Math.abs(o.s - r.s) < cfg.body.len && Math.abs(o.y - r.y) <= cfg.body.height && state.t >= state.bodyFree) {
+        bump(state, r, o, p);
+        return { ok: false, reason: 'corpo' };
+      }
+      r.dodgeT = state.t; r.dodgeFrom = r.lane;
+    }
     r.lane = lane;
     return { ok: true };
   }
   if (a.type === 'jump') {
     if (airborne(state, r)) { r.jumpBuf = state.t + cfg.inputBuffer; return { ok: false, reason: 'in volo' }; }
     r.vy = (4 * cfg.jumpHeight) / cfg.jumpTime; r.slideT = 0; // anche da una scivolata in corso
+    r.jumpT = state.t;
     return { ok: true };
   }
   if (a.type === 'slide') {
     if (airborne(state, r)) { r.fastFall = true; r.slideOnLand = true; } // in volo: discesa accelerata, poi scivolata
-    else r.slideT = cfg.slideTime;
+    else { r.slideT = cfg.slideTime; r.slideAt = state.t; }
     return { ok: true };
   }
   return { ok: false, reason: 'comando sconosciuto' };
+}
+
+// ───────── Duello ─────────
+// Il bottone 0 è fisso (le due carte "sempre"); il bottone 1 dipende dalla posizione: la coppia "da dietro" quando
+// si insegue (o si è pari), la coppia "da davanti" quando si è in testa. Cambia nell'istante del sorpasso.
+// Dentro una coppia le carte si alternano a ogni uso. Restituisce la carta che il bottone mostra adesso.
+export function duelSlot(state, p, slot) {
+  const r = state.runners[p], rival = state.runners[1 - p];
+  const g = slot === 0 ? 0 : r.s > rival.s ? 2 : 1, i = g * 2 + r.duel.idx[g];
+  return { g, i, id: r.deck[i], card: DUEL_CARDS[r.deck[i]], readyAt: r.duel.ready[i] };
+}
+function slowBoth(state, a, b) {
+  const { slow, slowTime } = state.cfg.body;
+  for (const r of [a, b]) { r.mods.push({ mult: slow, until: state.t + slowTime, card: 'urto' }); r.stats.bumps++; }
+}
+function bump(state, r, o, p) {
+  if (state.t < state.bumpAt) return;
+  state.bumpAt = state.t + state.cfg.body.again;
+  slowBoth(state, r, o);
+  emit(state, 'bump', p);
+}
+// Un colpo arrivato a segno: lo Scudo lo annulla, altrimenti chi è preso rallenta. Non azzera lo slancio.
+function struck(state, r, p, card) {
+  if (state.t < r.shieldUntil) { r.shieldUntil = -1; r.stats.shieldsUsed++; emit(state, 'shield', p, { lethal: false, card: card.id }); return; }
+  r.mods.push({ mult: card.slow, until: state.t + card.slowTime, card: card.id });
+  r.stats.struck++;
+  emit(state, 'struck', p, { card: card.id });
+}
+function playDuel(state, p, slot) {
+  if (slot !== 0 && slot !== 1) return { ok: false, reason: 'bottone sconosciuto' };
+  const { cfg } = state, r = state.runners[p], q = duelSlot(state, p, slot), card = q.card;
+  if (state.t + EPS < q.readyAt) return { ok: false, reason: 'ricarica' };
+  const lane = Math.round(r.x); // la mira: la corsia in cui si trova chi gioca la carta
+  if (card.family === 'defense') r.shieldUntil = state.t + card.duration;
+  else if (card.family === 'boost') r.mods.push({ mult: card.mult, until: state.t + card.duration, card: card.id });
+  else if (card.family === 'shot') state.shots.push({ id: state.nextId++, owner: p, target: 1 - p, card: card.id, lane, x: lane, s: r.s, v: speedOf(state, r) + card.rel, until: state.t + card.life, passed: false, done: false });
+  else if (card.family === 'drop') state.traps.push({ id: state.nextId++, target: 1 - p, owner: p, card: card.id, s: r.s - card.back, len: cfg.trapLen, kind: card.kind, lane, mask: cardMask(card, lane), lethal: false, castAt: state.t, activeAt: state.t, until: state.t + card.life });
+  else if (card.family === 'cloud') state.clouds.push({ id: state.nextId++, target: 1 - p, owner: p, s0: r.s - card.back, s1: r.s - card.back + card.len, until: state.t + card.life });
+  r.duel.ready[q.i] = state.t + card.cooldown;
+  r.duel.idx[q.g] ^= 1;
+  r.stats.cardsPlayed++;
+  emit(state, 'card', p, { card: card.id, slot, lane });
+  return { ok: true, card: card.id };
+}
+// I corpi, dopo il passo dei due. Nella stessa corsia chi è dietro non attraversa chi è davanti: resta a body.len
+// metri e rallentano tutti e due. Con un divario di velocità importante (body.gap) passa, e rallenta solo chi è superato.
+function bodies(state) {
+  const { cfg } = state, B = cfg.body, [a, b] = state.runners;
+  if (a.dead || b.dead || a.finished !== null || b.finished !== null) return;
+  if (Math.round(a.x) !== Math.round(b.x) || Math.abs(a.y - b.y) > B.height || state.t < state.bodyFree) return;
+  const back = a.ps <= b.ps ? a : b, front = back === a ? b : a;
+  if (back.s <= front.s - B.len) return;
+  if (speedOf(state, back) >= speedOf(state, front) * B.gap) {
+    state.bodyFree = state.t + B.passTime;
+    front.mods.push({ mult: B.passSlow, until: state.t + B.passTime, card: 'sorpasso' });
+    emit(state, 'pass', back.id);
+    return;
+  }
+  back.clearS = Math.max(back.clearS, back.s); // ciò che ha già superato non conta di nuovo
+  back.s = front.s - B.len;
+  bump(state, back, front, back.id);
 }
 
 function playCard(state, p, slot) {
@@ -185,7 +268,7 @@ function land(r, cfg) {
 function ordinaryHit(state, r, p, endS, what) {
   const { cfg } = state;
   r.s = Math.max(r.s, endS + cfg.hit.skip); // riparte oltre l'ostacolo, rallentato
-  r.clearS = r.s; r.hitAt = state.t; r.streakFrom = state.t; // lo slancio riparte da zero
+  r.clearS = r.s; r.hitAt = state.t; r.streakFrom = state.t - cfg.hit.keep * Math.max(0, state.t - r.streakFrom); // lo slancio riparte da zero (o da una parte, hit.keep)
   r.vy = 0; r.slideT = 0; r.fastFall = false; r.slideOnLand = false; r.jumpBuf = -1; r.x = r.lane;
   r.y = levelAt(state.track, r.lane, r.s);
   r.stats.hits++;
@@ -196,6 +279,7 @@ function stepRunner(state, p) {
   const { cfg, track } = state, dt = cfg.dt;
   const r = state.runners[p];
   if (r.dead || r.finished !== null) return;
+  r.ps = r.s;
 
   r.mana = Math.min(cfg.manaMax, r.mana + cfg.manaRegen * dt); // segue il tempo, anche da rallentati
   if (r.mods.length) r.mods = r.mods.filter((e) => state.t < e.until);
@@ -269,14 +353,24 @@ function stepRunner(state, p) {
     r.turnIdx++; r.turned = false; r.turnSwipes = 0;
   }
 
+  // Nebbia del Duello: dentro la nuvola si vede poco (fogUntil si rinnova finché ci si resta)
+  if (cfg.duel && state.clouds.some((c) => c.target === p && r.s >= c.s0 && r.s < c.s1)) r.fogUntil = state.t + 0.4;
+
   // Collisioni: tutto ciò che il corridore attraversa in questo passo si risolve insieme; il letale prevale.
-  const bit = 1 << cellOf(state, r);
+  const cell = cellOf(state, r), bit = 1 << cell, myLane = cell % 3, myRow = (cell - myLane) / 3;
   const touched = [];
+  let grazed = false;
   const check = (o, isTrap) => {
     const m = Math.min(cfg.margin, o.len / 4);
     if (o.s + m >= r.s || o.s + o.len - m <= prevS || o.s < r.clearS) return;
     if (isTrap && state.t < o.activeAt) return;
     if (o.mask & bit) touched.push(o);
+    else if (cfg.duel && o.s + m >= prevS && o.lane !== null && o.lane !== undefined) {
+      // Sfioro: sto entrando nel tratto dell'ostacolo senza toccarlo, e l'ho evitato all'ultimo
+      const G = cfg.graze, t = state.t;
+      if (o.lane !== myLane) grazed ||= r.dodgeFrom === o.lane && t - r.dodgeT <= G.lane;
+      else if (o.mask & (1 << (3 + myLane))) grazed ||= (myRow === 0 && t - r.jumpT <= G.jump) || (myRow === 2 && t - r.slideAt <= G.jump);
+    }
   };
   for (const o of track.obstacles) check(o, false);
   for (const tr of state.traps) if (tr.target === p) check(tr, true);
@@ -289,6 +383,11 @@ function stepRunner(state, p) {
       emit(state, 'shield', p, { lethal });
     } else if (lethal) { r.dead = true; emit(state, 'dead', p); return; }
     else ordinaryHit(state, r, p, endS, touched[0].card ?? touched[0].kind);
+  } else if (grazed && state.t >= r.grazeT) {
+    r.grazeT = state.t + 0.5;
+    r.mods.push({ mult: cfg.graze.mult, until: state.t + cfg.graze.time, card: 'sfioro' });
+    r.stats.grazes++;
+    emit(state, 'graze', p);
   }
 
   if (r.s >= track.length) {
@@ -301,7 +400,29 @@ export function step(state) {
   if (state.over) return state;
   stepRunner(state, 0);
   stepRunner(state, 1);
-  state.traps = state.traps.filter((tr) => tr.s + tr.len > state.runners[tr.target].s);
+  state.traps = state.traps.filter((tr) => tr.s + tr.len > state.runners[tr.target].s && !(tr.until && state.t >= tr.until));
+  if (state.cfg.duel) {
+    bodies(state);
+    // I colpi: avanzano lungo la strada; quando raggiungono il rivale lo prendono se è nella loro corsia.
+    for (const k of state.shots) {
+      const tg = state.runners[k.target], c = DUEL_CARDS[k.card];
+      k.s += k.v * state.cfg.dt;
+      if (c.follows && !k.passed) { // segue la corsia del rivale, un po' più lento di un cambio corsia
+        const d = Math.round(tg.x) - k.x, stepX = state.cfg.dt / 0.2;
+        k.x = Math.abs(d) <= stepX ? Math.round(tg.x) : k.x + Math.sign(d) * stepX;
+        k.lane = Math.round(k.x);
+      }
+      if (!k.passed && k.s >= tg.s - 0.5) {
+        k.passed = true;
+        const over = c.jumpable && tg.y - groundOf(state, tg) > state.cfg.airThreshold;
+        if (tg.dead || tg.finished !== null || Math.round(tg.x) !== k.lane || over) emit(state, 'shotmiss', k.target, { card: k.card });
+        else { k.done = true; struck(state, tg, k.target, c); }
+      }
+      if (state.t >= k.until) k.done = true;
+    }
+    if (state.shots.length) state.shots = state.shots.filter((k) => !k.done);
+    if (state.clouds.length) state.clouds = state.clouds.filter((c) => state.t < c.until);
+  }
   // Palle di neve: seguono il bersaglio, poi si fissano sulla sua corsia e cadono. Chi è ancora lì viene colpito.
   for (const k of state.strikes) {
     const r = state.runners[k.target];

@@ -2,7 +2,7 @@
 // Vede solo ciò che vedrebbe un giocatore: il proprio percorso, le trappole visibili, la posizione del rivale.
 
 import { CARDS } from './cards.js';
-import { rnd, speedOf, inTurnZone, isStunned, airborne } from './sim.js';
+import { rnd, speedOf, inTurnZone, isStunned, airborne, duelSlot } from './sim.js';
 import { levelAt } from './track.js';
 
 export function createBot({ seed = 1, err = 0, cards = true, pace = 1 } = {}) {
@@ -24,6 +24,20 @@ export function botActions(state, p, bot) {
       if (k.target !== p || k.lane === null || k.lane !== r.lane) continue;
       if (!bot.seen.has(`k${k.id}`)) bot.seen.set(`k${k.id}`, rnd(bot) < bot.err ? 'miss' : 'see');
       if (bot.seen.get(`k${k.id}`) !== 'see') continue;
+      const to = [r.lane - 1, r.lane + 1].filter((l) => l >= 0 && l <= 2 && levelAt(track, l, r.s) <= r.y + cfg.climb);
+      if (to.length) { out.push({ type: 'lane', dir: to[Math.floor(rnd(bot) * to.length)] - r.lane }); dodging = true; }
+    }
+    // Duello: un colpo in arrivo da dietro. La Palla si evita cambiando corsia, il Placcatore saltando; se lo Scudo
+    // è pronto, a volte usa quello.
+    if (cfg.duel) for (const k of state.shots) {
+      if (k.target !== p || k.passed) continue;
+      if (!bot.seen.has(`s${k.id}`)) bot.seen.set(`s${k.id}`, rnd(bot) < bot.err ? 'miss' : rnd(bot) < 0.3 ? 'shield' : 'see');
+      const how = bot.seen.get(`s${k.id}`), tHit = (r.s - k.s) / Math.max(1, k.v - v);
+      if (how === 'miss' || tHit > 0.6) continue;
+      const q0 = duelSlot(state, p, 0);
+      if (how === 'shield' && q0.card.family === 'defense' && state.t >= q0.readyAt) { if (state.t >= r.shieldUntil) out.push({ type: 'card', slot: 0 }); continue; }
+      if (k.card === 'placcatore') { if (tHit < 0.28 && !airborne(state, r)) out.push({ type: 'jump' }); continue; }
+      if (k.lane !== r.lane || dodging) continue;
       const to = [r.lane - 1, r.lane + 1].filter((l) => l >= 0 && l <= 2 && levelAt(track, l, r.s) <= r.y + cfg.climb);
       if (to.length) { out.push({ type: 'lane', dir: to[Math.floor(rnd(bot) * to.length)] - r.lane }); dodging = true; }
     }
@@ -77,6 +91,26 @@ export function botActions(state, p, bot) {
         }
       }
     } else if (want) toward(want.lane); // strada libera: va a prenderla
+    else if (cfg.duel && bot.cards && !zone && !dodging) {
+      // strada libera e Palla pronta: si mette nella corsia del rivale per tirarla
+      const q = duelSlot(state, p, 1), gap = rival.s - r.s, rl = Math.round(rival.x);
+      if (q.id === 'palla' && state.t >= q.readyAt && gap > 2 && gap < 25 && rl !== r.lane && levelAt(track, r.lane + Math.sign(rl - r.lane), r.s) <= r.y + cfg.climb) toward(rl);
+    }
+  }
+
+  if (cfg.duel) {
+    if (bot.cards && state.t >= bot.nextCardT) {
+      bot.nextCardT = state.t + (0.4 + rnd(bot) * 1.2) / bot.pace;
+      const q = duelSlot(state, p, 1), c = q.card, gap = rival.s - r.s, same = Math.round(rival.x) === Math.round(r.x); // gap > 0: inseguo
+      if (state.t >= q.readyAt && !rival.dead && rival.finished === null) {
+        if (c.family === 'shot' ? gap > 1 && gap < c.rel * c.life * 0.8 && (c.follows || same)
+          : c.family === 'drop' ? gap < -4 && gap > -30 && same
+          : gap < -3 && gap > -40) out.push({ type: 'card', slot: 1 });
+      }
+      const q0 = duelSlot(state, p, 0);
+      if (q0.card.family === 'boost' && state.t >= q0.readyAt && rnd(bot) < 0.12) out.push({ type: 'card', slot: 0 });
+    }
+    return out;
   }
 
   if (bot.cards && state.t >= bot.nextCardT) {

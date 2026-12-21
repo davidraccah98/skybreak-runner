@@ -147,3 +147,14 @@ button:disabled { opacity: .4; }
 #mode-pick { display: flex; gap: calc(var(--u) * 2); }
 #mode-pick button { flex: 1; padding: calc(var(--u) * 3.5) 0; font-size: calc(var(--u) * 4.5); font-weight: 800; border-radius: calc(var(--u) * 3); border: 2px solid #ffffff33; background: #111a33; color: inherit; }
 #mode-pick button.on { background: #5eead4; color: #04122b; border-color: #5eead4; }
+
+/* Duello: due bottoni rotondi su un arco con il centro nell'angolo in basso a sinistra; l'anello scuro è la ricarica */
+.mode-duello #rival-box, .mode-duello #mana { display: none; }
+#hand .card.ab { width: calc(var(--u) * 17); height: calc(var(--u) * 17); border-radius: 50%; top: auto; right: auto; background: #0f172ae6; border: calc(var(--u) * .8) solid var(--fam); overflow: hidden; box-shadow: 0 0 calc(var(--u) * 3) var(--fam); }
+#hand .card.ab[data-slot="0"] { left: calc(var(--u) * 2.7); bottom: calc(var(--u) * 23); }
+#hand .card.ab[data-slot="1"] { left: calc(var(--u) * 19.3); bottom: calc(var(--u) * 6.5); }
+#hand .card.ab .glyph { inset: 0; font-size: calc(var(--u) * 9); }
+#hand .card.ab::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(#020617e0 calc(var(--cd, 0) * 1turn), transparent 0); pointer-events: none; }
+#hand .card.ab.wait { border-color: #475569; box-shadow: none; }
+.card.ab.g-always { --fam: #60a5fa; } .card.ab.g-behind { --fam: #e879f9; } .card.ab.g-ahead { --fam: #fbbf24; }
+#duel-cards .row em { font-style: normal; font-weight: 600; font-size: .72em; opacity: .7; margin-left: .4em; }
