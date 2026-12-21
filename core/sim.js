@@ -3,7 +3,8 @@
 
 import { CARDS, DUEL_CARDS, DUEL_DECK, validDuelDeck, cardMask } from './cards.js';
 import { makeConfig } from './config.js';
-import { gradeAt, levelAt, fallAt, zoneAt, OBSTACLE_SHAPES } from './track.js';
+import { gradeAt, levelAt, fallAt, zoneAt } from './track.js';
+import { runnerShape, obstacleShape, overlapXY } from './shapes.js';
 
 const EPS = 1e-9;
 
@@ -380,12 +381,8 @@ function stepRunner(state, p) {
   let grazed = false;
   // Duello: sagome in metri. Di lato conta la posizione vera (anche a metà di un cambio di corsia); in altezza
   // contano i piedi e la testa del corridore, più bassa in scivolata, rispetto al piano dell'ostacolo.
-  const boxHit = (o) => {
-    const B = cfg.box, sh = OBSTACLE_SHAPES[o.kind] ?? OBSTACLE_SHAPES.wall;
-    if (o.lane !== null && o.lane !== undefined && Math.abs(r.x - o.lane) * B.lane >= B.obHalf + B.half - B.tol) return false;
-    const feet = r.y - levelAt(track, o.lane ?? myLane, o.s + 0.01), top = feet + (myRow === 2 ? B.slide : B.stand);
-    return feet < sh.y1 - B.tol && top > sh.y0 + B.tol;
-  };
+  const mine = cfg.duel ? runnerShape(cfg, r.x, r.y, r.s, myRow === 2) : null;
+  const boxHit = (o) => overlapXY(mine, obstacleShape(cfg, track, o, myLane), cfg.box.tol);
   const check = (o, isTrap) => {
     const m = Math.min(cfg.margin, o.len / 4);
     if (o.s + m >= r.s || o.s + o.len - m <= prevS || o.s < r.clearS) return;

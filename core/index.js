@@ -6,3 +6,5 @@ export * from './bot.js';
 export * from './record.js';
 export * from './net.js';
 export * from './modes.js';
+export * from './shapes.js';
+export * from './scene.js';

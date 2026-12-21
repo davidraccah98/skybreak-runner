@@ -1,6 +1,6 @@
 // Il prototipo giocabile del Runner: schermate, comandi touch e disegno. Le regole stanno in /core (packages/runner).
 import {
-  CARDS, CARD_IDS, DEFAULT_DECK, DUEL_CARDS, DUEL_DECK, DUEL_IDS, DUEL_GROUPS, validDuelDeck, duelSlot, DEFAULT_CONFIG, MODES, modeOf, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
+  CARDS, CARD_IDS, DEFAULT_DECK, DUEL_CARDS, DUEL_DECK, DUEL_IDS, DUEL_GROUPS, validDuelDeck, duelSlot, sceneOf, DEFAULT_CONFIG, MODES, modeOf, createMatch, step, act, drainEvents, speedOf, streakOf, heightAt, gradeAt, levelAt, fallAt, zoneAt, latAt, headAt, cardMask, groundOf, airborne, cellOf, inTurnZone, isStunned,
   createBot, botActions, exportMatch,
   createSession, sessionAdvance, sessionLocal, sessionConfirm, sessionDrop, sessionEvents, sessionView, matchOutcome,
 } from './core/index.js';
@@ -16,10 +16,11 @@ const OPTIONS = [
   { key: 'mirror', label: 'Speculare (mancini)', values: [[false, 'No'], [true, 'Sì']] },
   { key: 'tempo', label: 'Ritmo del gioco', values: [[1, '×1'], [1.25, '×1,25'], [1.5, '×1,5']] },
   { key: 'regen', label: 'Mana al secondo', values: [[1, '1'], [1.5, '1,5'], [2, '2']] },
+  { key: 'view', label: 'Vista (Duello)', values: [['sagome', 'Sagome'], ['disegno', 'Disegno']] },
   { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
 ];
 const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
-const opts = { mode: 'duello', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1 };
+const opts = { mode: 'duello', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1, view: 'sagome' };
 try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
 // una volta sola: chi aveva già aperto il gioco parte comunque dalla versione Moris, che è quella in prova
 try { if (!localStorage.getItem('runner-duello-first')) { opts.mode = 'duello'; localStorage.setItem('runner-duello-first', '1'); localStorage.setItem('runner-opts', JSON.stringify(opts)); } } catch {}
@@ -37,6 +38,7 @@ let match = null, bot = null, phase = 'deck', ui = null, acc = 0, last = 0, endT
 let gm = MODES.classica; // la versione della partita in corso: contro l'automatico la scelgo io, in rete chi crea la stanza
 const picking = () => !!gm.config.pickups; // versione Moris: carte raccolte sul percorso, niente mazzo né riquadro del rivale
 const duel = () => !!gm.config.duel; // versione Duello: due bottoni, sei carte in tre gruppi, ricarica
+const boxes = () => duel() && opts.view === 'sagome'; // vista a sagome: ogni cosa è il blocco in metri che le regole usano
 const solo = () => picking() || duel(); // una visuale sola, con la camera vera e il rivale sulla strada
 const fixedDeck = () => opts.mode === 'moris' || opts.mode === 'duello'; // versioni in cui il mazzo non si sceglie (per ora)
 let ME = 0, RV = 1; // chi sono io nella partita: contro l'automatico sempre 0, in rete lo dice il server
@@ -653,6 +655,39 @@ function drawRunner(r, now, dtReal, d = 0, tone = '#5eead4') {
   ctx.restore();
 }
 
+// Vista a sagome. Un blocco della scena (sceneOf) disegnato così com'è: le sue misure sono quelle delle regole.
+const BOX_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8', me: '#5eead4', rival: '#f472b6', ramp: '#a3e635', cloud: '#cbd5e1' };
+const BOX_NAME = { low: 'barriera', high: 'portale', wall: 'muro', me: 'io', rival: 'rivale', ramp: 'rampa' };
+function drawShape(e, s, near, alpha = 1) {
+  const b = e.box, d0 = Math.max(b.s0 - s, near + 0.3), d1 = b.s1 - s;
+  if (d1 <= d0) return;
+  const color = e.kind === 'shot' ? (e.mine ? '#e2e8f0' : '#ef4444') : BOX_COLOR[e.sub] ?? '#e879f9';
+  const P = (x, y, d) => proj(x, y, d), ga = ctx.globalAlpha;
+  const face = (pts, f, a) => { ctx.globalAlpha = ga * alpha * a; quad(pts, f); };
+  const base = levelAt(match.track, null, b.s0);
+  if (b.y0 > base + 0.05 && e.kind !== 'runner') face([P(b.x0, b.y0 - (b.y0 - base), d0), P(b.x1, base, d0), P(b.x1, base, d1), P(b.x0, base, d1)], '#000', 0.35); // sospeso: l'impronta a terra
+  const camX = cam3 ? cam3.x - bendX(d0) : view.camX;
+  if (eyeAbove(b.y1, d0)) face([P(b.x0, b.y1, d0), P(b.x1, b.y1, d0), P(b.x1, b.y1, d1), P(b.x0, b.y1, d1)], shade(color, 1.25), 0.5);
+  else face([P(b.x0, b.y0, d0), P(b.x1, b.y0, d0), P(b.x1, b.y0, d1), P(b.x0, b.y0, d1)], shade(color, 0.5), 0.5);
+  if (camX < b.x0) face([P(b.x0, b.y0, d0), P(b.x0, b.y1, d0), P(b.x0, b.y1, d1), P(b.x0, b.y0, d1)], shade(color, 0.7), 0.5);
+  if (camX > b.x1) face([P(b.x1, b.y0, d0), P(b.x1, b.y1, d0), P(b.x1, b.y1, d1), P(b.x1, b.y0, d1)], shade(color, 0.7), 0.5);
+  const n = [P(b.x0, b.y0, d0), P(b.x1, b.y0, d0), P(b.x1, b.y1, d0), P(b.x0, b.y1, d0)], fr = [P(b.x0, b.y0, d1), P(b.x1, b.y0, d1), P(b.x1, b.y1, d1), P(b.x0, b.y1, d1)];
+  face(n, color, e.kind === 'runner' ? 0.4 : 0.38);
+  ctx.globalAlpha = ga * alpha; ctx.strokeStyle = e.solid ? color : shade(color, 0.7); ctx.lineWidth = Math.max(1, n[0].k * 0.035); ctx.setLineDash(e.solid ? [] : [6, 5]);
+  ctx.beginPath();
+  for (const q of [n, fr]) { q.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); }
+  for (let i = 0; i < 4; i++) { ctx.moveTo(n[i].x, n[i].y); ctx.lineTo(fr[i].x, fr[i].y); }
+  ctx.stroke(); ctx.setLineDash([]);
+  if (e.shield) { const c = P((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, d0); ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(c.x, c.y, c.k * 1.05, 0, 7); ctx.stroke(); }
+  const wpx = n[1].x - n[0].x;
+  if (wpx > 46 && e.kind !== 'runner') { // da vicino: il nome e le misure (larghezza × altezza × lunghezza, in metri)
+    const f2 = (v) => String(+v.toFixed(2)).replace('.', ',');
+    ctx.globalAlpha = ga; ctx.font = `700 ${Math.min(13, wpx * 0.13)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillStyle = '#fff';
+    ctx.fillText(`${BOX_NAME[e.sub] ?? e.sub} ${f2(b.x1 - b.x0)}×${f2(b.y1 - b.y0)}×${f2(b.s1 - b.s0)}`, (n[0].x + n[1].x) / 2, n[3].y - 3);
+  }
+  ctx.globalAlpha = ga;
+}
+
 // Un tratto di strada di SEG metri. La strada si disegna a tratti, dal più lontano al più vicino insieme agli
 // ostacoli: così un tratto vicino copre quello che gli sta dietro.
 function drawSegment(m, a, b, s, turn) {
@@ -754,11 +789,23 @@ function render(now, dtReal, p = ME) {
   const fog = match.t < me.fogUntil ? clamp(Math.min(match.t - (me.fogUntil - CARDS.nebbia.duration), me.fogUntil - match.t) / 0.4, 0, 1) : 0;
   if (fog > 0) far = Math.min(far, CARDS.nebbia.dist + (FAR - CARDS.nebbia.dist) * (1 - fog));
   // nella visuale bassa il corridore è un po' trasparente: così non nasconde quello che ha davanti nella sua corsia
-  const items = [{ d: 0, draw: () => { if (solo() && p === ME) ctx.globalAlpha = 0.6; drawRunner(me, now, dtReal); ctx.globalAlpha = 1; } }];
+  const bx = boxes() && p === ME;
+  const items = bx ? [] : [{ d: 0, draw: () => { if (solo() && p === ME) ctx.globalAlpha = 0.6; drawRunner(me, now, dtReal); ctx.globalAlpha = 1; } }];
+  if (bx) for (const e of sceneOf(match, p, s + near, s + far)) {
+    if (e.kind === 'zone' || e.kind === 'gate' || e.kind === 'finish') continue; // strisce, svolta e traguardo restano disegnati sulla strada
+    if (e.kind === 'runner' && e.pose === 'out') continue;
+    const d = e.box.s0 - s; if (e.box.s1 - s < near + 0.4 || d > far) continue;
+    if (e.kind === 'cloud' && s >= e.box.s0) continue; // dentro la nuvola: la vedo come nebbia, non come blocco
+    const hint = (e.kind === 'obstacle' || e.kind === 'trap') && e.sub !== 'wall' && d > 1; // la striscia a terra che annuncia il gesto
+    items.push({ d: e.kind === 'runner' ? (e.box.s0 + e.box.s1) / 2 - s + (e.sub === 'me' ? 0 : 0.002) : d + (e.kind === 'shot' ? 0.001 : 0), draw: () => {
+      if (hint) lifted(e.box.y0 - (e.sub === 'high' ? 0.75 : 0), () => quad([proj(e.box.x0, 0, Math.max(d - 7, 0.3)), proj(e.box.x1, 0, Math.max(d - 7, 0.3)), proj(e.box.x1, 0, Math.max(d, 0.3)), proj(e.box.x0, 0, Math.max(d, 0.3))], BOX_COLOR[e.sub] + '55'));
+      drawShape(e, s, near, e.kind === 'cloud' ? 0.9 : e.kind === 'trap' && !e.solid ? 0.4 : 1);
+    } });
+  }
   const zoneTurn = turn && !me.turned ? turn : null;
   // Moris: il rivale corre sulla stessa strada e lo si vede quando è a portata di sguardo, davanti o appena dietro.
   // È solo un'immagine: non ci si urta. Il corpo rosa lo distingue da me.
-  if (solo() && p === ME) {
+  if (solo() && p === ME && !bx) {
     const rv2 = match.runners[RV], dR = rv2.s - s;
     if (!rv2.dead && rv2.finished === null && dR > near + 0.6 && dR < far) items.push({ d: dR + 0.002, draw: () => {
       const mine = pose; pose = VIEWS[1].pose;
@@ -771,9 +818,9 @@ function render(now, dtReal, p = ME) {
     if (b > a) items.push({ d: b - 0.001, draw: () => drawSegment(m, a, b, s, zoneTurn) });
   }
   const visible = (d, len = 0) => d + len > 0.3 && d < far; // ciò che è alle spalle non si disegna
-  for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => lifted(levelAt(track, o.lane, o.s + 0.01), () => drawEnv(o, d)) }); }
+  if (!bx) for (const o of track.obstacles) { const d = o.s - s; if (visible(d, o.len)) items.push({ d, draw: () => lifted(levelAt(track, o.lane, o.s + 0.01), () => drawEnv(o, d)) }); }
   for (const tr of match.traps) {
-    if (tr.target !== p) continue;
+    if (tr.target !== p || bx) continue;
     const d = tr.s - s; if (!visible(d, tr.len)) continue;
     const active = match.t >= tr.activeAt;
     items.push({ d: d - 0.01, draw: () => {
@@ -790,7 +837,7 @@ function render(now, dtReal, p = ME) {
   }
   // Duello: i colpi in volo si vedono sulla strada, i miei che vanno avanti e i suoi che arrivano da dietro
   for (const k of match.shots ?? []) {
-    const d = k.s - s; if (d < near + 0.6 || d > far) continue;
+    const d = k.s - s; if (bx || d < near + 0.6 || d > far) continue;
     items.push({ d: d + 0.001, draw: () => lifted(levelAt(track, Math.round(k.x), k.s), () => {
       const X = laneX(k.x), g0 = proj(X, 0, d), kk = g0.k, foe = k.target === p;
       ctx.fillStyle = '#0008'; ctx.beginPath(); ctx.ellipse(g0.x, g0.y, kk * 0.45, kk * 0.12, 0, 0, 7); ctx.fill();
@@ -818,12 +865,12 @@ function render(now, dtReal, p = ME) {
   }
   // la nuvola di Nebbia davanti a me: un muro chiaro su tutta la strada, finché non ci entro
   for (const c of match.clouds ?? []) {
-    if (c.target !== p || s >= c.s0 || c.s0 - s > far) continue;
+    if (bx || c.target !== p || s >= c.s0 || c.s0 - s > far) continue;
     const d0 = c.s0 - s;
     items.push({ d: d0, draw: () => lifted(levelAt(track, null, c.s0), () => box(0, ROAD_HALF * 2, 0, 3.4, d0, 1.5, '#cbd5e1', 0.92)) });
   }
   for (const rp of track.ramps) {
-    const d = rp.s - s; if (!visible(d, rp.len)) continue;
+    const d = rp.s - s; if (bx || !visible(d, rp.len)) continue;
     items.push({ d, draw: () => lifted(levelAt(track, rp.lane, rp.s), () => {
       const X = laneX(rp.lane), w = LANE_W * 0.9, dn = Math.max(d, near);
       quad([proj(X - w / 2, 0, dn), proj(X + w / 2, 0, dn), proj(X + w / 2, 1, d + rp.len), proj(X - w / 2, 1, d + rp.len)], '#a3e635');
@@ -983,4 +1030,4 @@ $('ver').textContent = DEFAULT_CONFIG.version.replace('runner-', 'versione ');
 drawDeckScreen();
 resize();
 requestAnimationFrame(frame);
-window.__runner = { get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, bench: (n = 100) => { const t0 = performance.now(); for (let i = 0; i < n; i++) render(nowS(), 0); return (performance.now() - t0) / n; }, get ui() { return ui; }, get net() { return net; } };
+window.__runner = { scene: () => (match ? sceneOf(match, ME) : []), get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, bench: (n = 100) => { const t0 = performance.now(); for (let i = 0; i < n; i++) render(nowS(), 0); return (performance.now() - t0) / n; }, get ui() { return ui; }, get net() { return net; } };
