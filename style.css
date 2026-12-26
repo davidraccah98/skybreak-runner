@@ -3,6 +3,7 @@ html, body { margin: 0; height: 100%; background: #05070f; color: #eef2ff; font-
   overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none; }
 body { display: flex; justify-content: center; }
 #app { position: relative; height: 100dvh; width: min(100vw, calc(100dvh * 0.5625)); overflow: hidden; background: #0b1026; --u: 1vw; }
+#world { position: absolute; inset: 0; width: 100%; height: 100%; }
 #road { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 [hidden] { display: none !important; }
 
@@ -163,3 +164,36 @@ button:disabled { opacity: .4; }
 #duel-cards .row { opacity: .55; } #duel-cards .row.in { opacity: 1; }
 #duel-cards .row button { flex: none; width: calc(var(--u) * 10); height: calc(var(--u) * 10); font-weight: 900; }
 #duel-cards .row button.on { background: #5eead4; color: #04122b; border-color: #5eead4; }
+
+/* ───── Aspetto della gara in 3D: lettere grosse e inclinate con il bordo d'inchiostro, come le scritte dei manga ───── */
+:root { --ink: #1d1830; --paper: #fff6e2; --sun: #ffcf1f; --red: #e8402a; }
+#screen-deck { padding: 0; background: none; }
+#stage { position: relative; height: 100dvh; display: flex; flex-direction: column; justify-content: space-between; padding: calc(var(--u) * 7) calc(var(--u) * 5) calc(var(--u) * 13);
+  background: linear-gradient(180deg, #1d183066 0, transparent 22%, transparent 62%, #1d1830e6 96%); }
+#stage h1 { font-size: calc(var(--u) * 19); line-height: .9; font-style: italic; font-weight: 900; text-transform: uppercase; letter-spacing: -.05em; color: var(--paper); transform: skewY(-4deg); transform-origin: left;
+  -webkit-text-stroke: calc(var(--u) * 2.4) var(--ink); paint-order: stroke fill; }
+#stage::after { content: 'carte, regole e rete ↓'; position: absolute; bottom: calc(var(--u) * 4.5); left: 0; right: 0; text-align: center; font-size: calc(var(--u) * 3.3); font-weight: 700; opacity: .75; }
+.panel { background: #1d1830f5; padding: calc(var(--u) * 5) calc(var(--u) * 5) calc(var(--u) * 10); }
+#heroes { display: flex; gap: calc(var(--u) * 2); }
+#heroes button { flex: 1; font: inherit; font-weight: 900; font-style: italic; font-size: calc(var(--u) * 5); padding: calc(var(--u) * 2.6) 0; color: var(--paper); background: #1d1830cc; border: calc(var(--u) * .7) solid var(--ink); transform: skewX(-9deg); }
+#heroes button.on { background: var(--paper); color: var(--ink); }
+#stage .primary, #screen-end .primary { background: var(--sun); color: var(--ink); border: calc(var(--u) * .9) solid var(--ink); border-radius: 0; transform: skewX(-9deg); font-style: italic; font-size: calc(var(--u) * 8); text-transform: uppercase; margin-top: calc(var(--u) * 3); padding: calc(var(--u) * 2.6); box-shadow: calc(var(--u) * 1.2) calc(var(--u) * 1.2) 0 var(--red); }
+#stage .primary:disabled { opacity: 1; font-size: calc(var(--u) * 5); background: #cfc4ad; box-shadow: none; }
+#stage .primary:active, #screen-end .primary:active { transform: skewX(-9deg) translate(calc(var(--u) * .8), calc(var(--u) * .8)); box-shadow: calc(var(--u) * .4) calc(var(--u) * .4) 0 var(--red); }
+.mode-duello #toast, .mode-duello #count { font-style: italic; font-weight: 900; -webkit-text-stroke: calc(var(--u) * 1.6) var(--ink); paint-order: stroke fill; text-shadow: none; }
+.mode-duello #toast { top: 21%; font-size: calc(var(--u) * 9); letter-spacing: -.03em; text-transform: uppercase; transform: scale(1.5) rotate(-5deg); }
+.mode-duello #toast.show { transform: scale(1) rotate(-5deg); }
+.mode-duello #count { color: var(--sun); -webkit-text-stroke-width: calc(var(--u) * 4); font-size: calc(var(--u) * 44); padding-bottom: 42%; transform: rotate(-6deg); }
+.mode-duello #place { border-radius: 0; border: calc(var(--u) * .8) solid var(--ink); background: var(--sun); color: var(--ink) !important; font-style: italic; text-shadow: none; transform: skewX(-9deg); box-shadow: calc(var(--u) * .9) calc(var(--u) * .9) 0 var(--ink); font-size: calc(var(--u) * 9); }
+.mode-duello #place::after { content: '°'; position: absolute; right: 6%; top: -4%; font-size: .7em; }
+.mode-duello #place.second { background: #f472b6; }
+.mode-duello #status { background: #1d1830b8; padding: calc(var(--u) * 1) calc(var(--u) * 2.4); transform: skewX(-9deg); font-style: italic; line-height: 1.35; text-shadow: none; }
+.mode-duello #progress { height: calc(var(--u) * 1.8); background: #1d1830aa; }
+#hand .card.ab { border-color: var(--ink); background: radial-gradient(circle at 35% 28%, #ffffff66, transparent 46%), var(--fam); box-shadow: 0 calc(var(--u) * .9) 0 var(--ink); }
+#hand .card.ab.wait { border-color: var(--ink); filter: saturate(.45); box-shadow: 0 calc(var(--u) * .9) 0 var(--ink); }
+#hand .card.ab .glyph svg { width: 62%; height: 62%; overflow: visible; fill: var(--paper); stroke: var(--ink); stroke-width: 3.4; stroke-linejoin: round; stroke-linecap: round; paint-order: stroke fill; }
+#hand .card.ab .glyph svg .h { fill: #ffffff; stroke: none; opacity: .75; } #hand .card.ab .glyph svg .k { fill: var(--ink); stroke: none; } #hand .card.ab .glyph svg .l { fill: none; }
+#hand .card.ab::after { background: conic-gradient(#1d1830c8 calc(var(--cd, 0) * 1turn), transparent 0); }
+#screen-end { background: linear-gradient(180deg, transparent 0, transparent 36%, #1d1830f2 58%); padding-top: 58dvh; }
+#end-title { font-style: italic; text-transform: uppercase; font-size: calc(var(--u) * 14) !important; font-weight: 900; -webkit-text-stroke: calc(var(--u) * 2) var(--ink); paint-order: stroke fill; }
+#end-title span { color: var(--sun) !important; }

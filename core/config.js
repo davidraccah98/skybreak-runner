@@ -2,7 +2,7 @@
 // La versione va registrata con ogni gara, per poterla ricostruire.
 
 export const DEFAULT_CONFIG = {
-  version: 'runner-0.26',
+  version: 'runner-0.27',
   dt: 1 / 60, // passo fisso della simulazione, in secondi
   cruise: 25, // velocità di crociera, m/s (90 km/h)
 
@@ -49,7 +49,7 @@ export const DEFAULT_CONFIG = {
   // corridore; obHalf: mezza larghezza di un ostacolo; stand, slide: altezza del corridore in piedi e in scivolata;
   // tol: quanto le sagome possono sovrapporsi senza che sia un urto (bordi tolleranti). Le altezze degli ostacoli
   // sono in OBSTACLE_SHAPES (track.ts).
-  box: { lane: 1.3, half: 0.3, obHalf: 0.6, stand: 1.8, slide: 0.6, tol: 0.12 },
+  box: { lane: 1.3, half: 0.3, obHalf: 0.6, stand: 1.8, slide: 0.95, tol: 0.12 },
   // Scivolata tenuta: se la scivolata finirebbe ma un ostacolo da passare sotto, nella mia corsia, comincia entro
   // slideAhead secondi, si resta giù finché non è passato. Così scivolare un po' presto non è un errore.
   slideAhead: 0.5,

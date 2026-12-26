@@ -17,6 +17,7 @@
 </head>
 <body>
 <div id="app">
+  <canvas id="world"></canvas>
   <canvas id="road"></canvas>
 
   <div id="hud" hidden>
@@ -36,7 +37,11 @@
   <div id="count" hidden></div>
 
   <section id="screen-deck" class="screen">
-    <h1>Runner <span>prototipo</span></h1>
+    <div id="stage">
+      <h1>Runner</h1>
+      <div id="stage-foot"><div id="heroes"></div><button id="go" class="primary">Via!</button></div>
+    </div>
+    <div class="panel">
     <p class="sub">Carte di prova · <span id="ver"></span></p>
     <h2>Versione del gioco</h2>
     <div id="mode-pick" class="seg big"></div>
@@ -54,7 +59,6 @@
     </div>
     <h2>Prova</h2>
     <div id="options"></div>
-    <button id="go" class="primary">Via!</button>
     <h2>Partita in rete <small>(due giocatori veri)</small></h2>
     <div id="net">
       <button id="net-create">Crea una stanza</button>
@@ -66,6 +70,7 @@
       In volo, swipe ↓ per scendere subito in scivolata; in scivolata, swipe ↑ per saltare.<br>
       Carte: un tocco, nessuna si mira.<br>
       Tastiera: frecce o W A S D per correre · 1 2 3 per le carte.</p>
+    </div>
   </section>
 
   <section id="screen-end" class="screen" hidden>

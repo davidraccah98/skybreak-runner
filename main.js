@@ -4,6 +4,10 @@ import {
   createBot, botActions, exportMatch,
   createSession, sessionAdvance, sessionLocal, sessionConfirm, sessionDrop, sessionEvents, sessionView, matchOutcome,
 } from './core/index.js';
+import { FIGURES, setFigureBase, loadFigure, figureReady, figureClips, drawFigure } from './figure.js';
+setFigureBase('./models/');
+import * as world from './world.js';
+world.setWorldBase('./modelli/', './cielo.png');
 
 const $ = (id) => document.getElementById(id);
 const app = $('app'), road = $('road'), mainCtx = road.getContext('2d'), rv = $('rival'), rctx = rv.getContext('2d');
@@ -16,14 +20,17 @@ const OPTIONS = [
   { key: 'mirror', label: 'Speculare (mancini)', values: [[false, 'No'], [true, 'Sì']] },
   { key: 'tempo', label: 'Ritmo del gioco', values: [[1, '×1'], [1.25, '×1,25'], [1.5, '×1,5']] },
   { key: 'regen', label: 'Mana al secondo', values: [[1, '1'], [1.5, '1,5'], [2, '2']] },
-  { key: 'view', label: 'Vista (Duello)', values: [['sagome', 'Sagome'], ['disegno', 'Disegno']] },
+  { key: 'view', label: 'Vista (Duello)', values: [['mercato', 'Mercato 3D'], ['sagome', 'Sagome']] },
   { key: 'bot', label: 'Rivale', values: [['facile', 'Facile'], ['medio', 'Medio'], ['difficile', 'Difficile']] },
 ];
 const BOTS = { facile: { err: 0.3, pace: 0.6 }, medio: { err: 0.12, pace: 1 }, difficile: { err: 0.03, pace: 1.5 } };
-const opts = { mode: 'duello', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1, view: 'sagome' };
+const opts = { mode: 'duello', layout: 'basso', mirror: false, regen: 1.5, bot: 'medio', tempo: 1, view: 'mercato', hero: 'nilo' };
 try { Object.assign(opts, JSON.parse(localStorage.getItem('runner-opts') ?? '{}')); } catch {}
 // una volta sola: chi aveva già aperto il gioco parte comunque dalla versione Moris, che è quella in prova
 try { if (!localStorage.getItem('runner-duello-first')) { opts.mode = 'duello'; localStorage.setItem('runner-duello-first', '1'); localStorage.setItem('runner-opts', JSON.stringify(opts)); } } catch {}
+
+// una volta sola: chi giocava a sagome parte dalla gara in 3D (le sagome restano fra le opzioni)
+try { if (!localStorage.getItem('runner-mercato-first')) { opts.view = 'mercato'; localStorage.setItem('runner-mercato-first', '1'); localStorage.setItem('runner-opts', JSON.stringify(opts)); } } catch {}
 
 let deck = [...DEFAULT_DECK];
 try { const d = JSON.parse(localStorage.getItem('runner-deck') ?? 'null'); if (Array.isArray(d) && d.length === 6 && d.every((c) => CARDS[c])) deck = d; } catch {}
@@ -39,6 +46,7 @@ let gm = MODES.classica; // la versione della partita in corso: contro l'automat
 const picking = () => !!gm.config.pickups; // versione Moris: carte raccolte sul percorso, niente mazzo né riquadro del rivale
 const duel = () => !!gm.config.duel; // versione Duello: due bottoni, sei carte in tre gruppi, ricarica
 const boxes = () => duel() && opts.view === 'sagome'; // vista a sagome: ogni cosa è il blocco in metri che le regole usano
+const three = () => duel() && opts.view === 'mercato' && world.state === 'ready'; // la gara in 3D (world.js); finché carica, o se il telefono non ce la fa, il disegno semplice
 const solo = () => picking() || duel(); // una visuale sola, con la camera vera e il rivale sulla strada
 const fixedDeck = () => opts.mode === 'moris' || opts.mode === 'duello'; // versioni in cui il mazzo non si sceglie (per ora)
 let ME = 0, RV = 1; // chi sono io nella partita: contro l'automatico sempre 0, in rete lo dice il server
@@ -95,6 +103,7 @@ $('screen-deck').addEventListener('click', (e) => {
     const o = OPTIONS.find((x) => x.key === b.dataset.opt);
     opts[o.key] = o.values[+b.dataset.i][0];
     localStorage.setItem('runner-opts', JSON.stringify(opts));
+    loadWorld();
   } else return;
   drawDeckScreen();
 });
@@ -102,12 +111,19 @@ $('go').addEventListener('click', () => start());
 $('again').addEventListener('click', () => start());
 $('back').addEventListener('click', () => { netLeave(); rivalDeck = randomDeck(); show('deck'); drawDeckScreen(); });
 
+const HERO_NAME = { nilo: 'Nilo', riva: 'Riva', zeno: 'Zeno' };
+function drawHeroes() { $('heroes').innerHTML = Object.keys(HERO_NAME).map((h) => `<button data-hero="${h}" class="${opts.hero === h ? 'on' : ''}">${HERO_NAME[h]}</button>`).join(''); }
+$('heroes').addEventListener('click', (e) => {
+  const h = e.target.closest('[data-hero]')?.dataset.hero; if (!h) return;
+  opts.hero = h; localStorage.setItem('runner-opts', JSON.stringify(opts)); drawHeroes(); drawDeckScreen(); loadWorld();
+});
 function show(p) {
   phase = p;
   $('screen-deck').hidden = p !== 'deck';
   $('screen-end').hidden = p !== 'end';
-  $('hud').hidden = p === 'deck';
+  $('hud').hidden = p === 'deck' || p === 'end';
   $('count').hidden = p !== 'count';
+  if (p === 'deck') drawHeroes();
 }
 
 // ───────── Log delle partite ─────────
@@ -213,6 +229,7 @@ function start() {
   const seed = Math.floor(Math.random() * 1e6) + 1;
   ME = 0; RV = 1; net.on = false;
   gm = modeOf(opts.mode);
+  for (const a of moves) a.clip = '';
   match = createMatch({ track: gm.track, decks: [netDeck(), gm.config.duel ? (rivalDeck = randomDuelDeck()) : rivalDeck], seed, config: { ...gm.config, manaRegen: opts.regen } });
   bot = createBot({ seed: seed + 9, ...BOTS[opts.bot] });
   begin();
@@ -224,7 +241,9 @@ function start() {
     else { show('race'); toast('Via!', '#5eead4'); }
   };
   setTimeout(tick, 650);
+  startsAt = nowS() + 1.95;
 }
+let startsAt = 0; // l'istante del via, contro l'automatico (in rete lo dice il server)
 // la parte comune a ogni partita, contro l'automatico o in rete
 function begin() {
   ui = { swipes: 0, plays: 0, refused: 0, rivalNote: '', rivalNoteT: 0 };
@@ -344,6 +363,18 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 let handShown = [null, null, null];
 const GLYPH = { buff: '⚡', scudo: '🛡', scatto: '⏩', nebbia: '🌫', palla: '❄', placcatore: '🏃', zap: '🌩', barriera: '🚧', portale: '🚪', rampino: '🪝', razzo: '🚀', fantasma: '👻' };
 // L'icona di una carta a corsia mostra dal vivo dove cadrebbe: la colonna accesa è la corsia in cui sei.
+const ICON = { // le icone delle carte del Duello, disegnate: le faccine cambiano da un telefono all'altro
+  scudo: '<path d="M24 5 41 11v13c0 10-7 16-17 20C14 40 7 34 7 24V11z"/><path class="h" d="M24 11v26c-7-3-11-7-11-13V15z"/>',
+  scatto: '<path d="M27 4 9 27h12l-4 17 22-25H26z"/>',
+  palla: '<circle cx="29" cy="20" r="13"/><path class="h" d="M22 17a8 8 0 0 1 8-7l1 4a5 5 0 0 0-5 5z"/><path class="l" d="M15 29 5 39M21 35l-7 7M11 23l-6 6"/>',
+  rampino: '<path d="M20 14h8v16a5 5 0 0 0 9 2l-4-3 11-5-1 12-3-2c-4 7-10 10-16 10S12 41 8 34l-3 2-1-12 11 5-4 3a5 5 0 0 0 9-2z"/><circle cx="24" cy="9" r="5.500"/>',
+  razzo: '<path d="M41 6c-13 0-20 6-26 16l10 10c10-6 16-13 16-26z"/><path d="M15 21 5 25l7 4zM27 33l-4 10-4-7z"/><circle class="h" cx="30" cy="17" r="4"/><path class="l" d="M12 36 6 42"/>',
+  fantasma: '<path d="M8 43V21a16 16 0 0 1 32 0v22l-6-5-5 5-5-5-5 5-5-5z"/><circle class="k" cx="18" cy="21" r="3.4"/><circle class="k" cx="30" cy="21" r="3.4"/>',
+  placcatore: '<circle cx="31" cy="9" r="5.5"/><path d="M12 18 27 15l7 5-5 9 7 5-3 10-5-1 1-7-9-6-6 8-11 3-1-5 8-3 6-12-5 1-3 5-4-3z"/>',
+  barriera: '<path d="M4 13h40v13H4z"/><path class="k" d="m10 26 8-13h7l-8 13zM26 26l8-13h7l-8 13z"/><path d="M9 26h5v16H9zM34 26h5v16h-5z"/>',
+  nebbia: '<path d="M13 28a8 8 0 0 1 1-16 11 11 0 0 1 20-1 8.500 8.500 0 0 1 2 17z"/><path class="l" d="M8 34h27M14 41h27"/>',
+};
+const iconOf = (id) => (ICON[id] ? `<svg viewBox="0 0 48 48">${ICON[id]}</svg>` : GLYPH[id]);
 function cardHTML(card, lane) {
   const on = (i) => card.rows?.includes(Math.floor(i / 3)) && (card.shape === 'wide' || i % 3 === lane);
   const body = !card.rows ? `<span class="glyph">${GLYPH[card.id] ?? '★'}</span>`
@@ -373,7 +404,7 @@ function updateHud(now) {
     if (duel()) { // la carta che il bottone mostra adesso e quanto manca alla sua ricarica (l'anello)
       const q = duelSlot(match, ME, slot), left = Math.max(0, q.readyAt - match.t);
       if (handShown[slot] !== q.id) {
-        el.className = `card ab g-${q.card.group}`; el.innerHTML = `<span class="glyph">${GLYPH[q.id]}</span>`;
+        el.className = `card ab g-${q.card.group}`; el.innerHTML = `<span class="glyph">${iconOf(q.id)}</span>`;
         if (handShown[slot]) { void el.offsetWidth; el.classList.add('flash'); }
         handShown[slot] = q.id;
       }
@@ -449,6 +480,7 @@ function duelEvent(e) {
 }
 function onEvents(events, now) {
   for (const e of events) {
+    if (three()) gesture(e, now);
     if (e.type === 'hit' && e.p === ME) { toast(e.what === 'curva' ? 'Curva mancata!' : e.what === 'palla' ? 'Palla di neve!' : e.what === 'placcatore' ? 'Placcato!' : 'Urto!', '#fb7185'); flash('#f43f5e'); navigator.vibrate?.(80); }
     else if (duel() && duelEvent(e)) continue;
     else if (e.p === RV && picking() && e.type !== 'over') continue; // Moris: del rivale non si vede e non si sa niente
@@ -592,7 +624,7 @@ function post(X, y1, d, color) {
 function drawEnv(o, d) {
   if (d + o.len < 0.3) return;
   const X = laneX(o.lane), w = LANE_W * 0.92, dn = Math.max(d, 0.2);
-  if (o.kind === 'wall') { // blocco lungo: si schiva cambiando corsia
+  if (o.kind === 'wall' || o.kind === 'van') { // blocco lungo: si schiva cambiando corsia
     box(X, w, 0, 2.7, d, o.len, '#475569');
     const a = proj(X - w / 2, 2.7, dn), b = proj(X + w / 2, 0, dn), fw = b.x - a.x, fh = b.y - a.y;
     ctx.fillStyle = '#334155'; ctx.fillRect(a.x + fw * 0.12, a.y + fh * 0.1, fw * 0.76, fh * 0.52);
@@ -610,7 +642,7 @@ function drawEnv(o, d) {
     ctx.strokeStyle = '#7f1d1d'; ctx.lineWidth = Math.max(1, a.k * 0.03); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
   } else { // portale: si passa sotto in scivolata
     post(X - w / 2 + 0.06, 2.5, dn, '#0e7490'); post(X + w / 2 - 0.06, 2.5, dn, '#0e7490');
-    const a = proj(X - w / 2, 2.5, dn), b = proj(X + w / 2, 0.75, dn), fw = b.x - a.x, fh = b.y - a.y;
+    const a = proj(X - w / 2, 2.5, dn), b = proj(X + w / 2, 1, dn), fw = b.x - a.x, fh = b.y - a.y;
     ctx.fillStyle = '#0891b2'; ctx.fillRect(a.x, a.y, fw, fh);
     stripes(a.x, a.y + fh * 0.8, fw, fh * 0.2, '#fde047', '#1f2937');
     ctx.fillStyle = '#ecfeff'; ctx.beginPath(); ctx.moveTo(a.x + fw * 0.3, a.y + fh * 0.2); ctx.lineTo(a.x + fw * 0.7, a.y + fh * 0.2); ctx.lineTo(a.x + fw * 0.5, a.y + fh * 0.62); ctx.fill();
@@ -630,6 +662,7 @@ function drawRunner(r, now, dtReal, d = 0, tone = '#5eead4') {
   const bw = (0.5 + 0.5 * pose.slide) * k / Math.sqrt(stretch), bh = (0.85 - 0.5 * pose.slide) * k * stretch;
   const legs = (air ? 0.12 : 0.3 * (1 - pose.slide)) * k * (1 - 0.3 * pose.squash);
   const by = proj(X, r.y, d).y, lean = (r.lane - r.x) * 0.3;
+  if (fallK <= 0.5 && drawHero(r, now, X, d, stunned)) return;
   if (fallK > 0.5) { // in caduta: visto dall'alto, braccia e gambe aperte; in "scivolata" si raccoglie
     const open = 1 - 0.6 * pose.slide, wob = Math.sin(now * 11) * 0.04 * k;
     ctx.save(); ctx.translate(g.x, by - 0.45 * k); ctx.rotate(lean);
@@ -655,8 +688,176 @@ function drawRunner(r, now, dtReal, d = 0, tone = '#5eead4') {
   ctx.restore();
 }
 
+// Il corridore in 3D (i modelli di Codex). Io sono il personaggio scelto nelle opzioni, il rivale il successivo.
+// La posa viene dallo stato delle regole, non da un orologio a parte: così le due visuali e il replay vedono lo stesso gesto.
+const heroOf = (i) => { const ids = Object.keys(FIGURES), mine = Math.max(0, ids.indexOf(opts.hero)); return ids[(mine + (i === ME ? 0 : 1)) % ids.length]; };
+const heroAnim = [0, 1].map(() => ({ clip: '', t0: 0 }));
+function heroPose(r, i, now) {
+  const clips = figureClips(heroOf(i)), cfg = match.cfg, a = heroAnim[i];
+  const air = airborne(match, r), stunned = isStunned(match, r);
+  let clip = 'run', time = null;
+  if (match.over) clip = match.winner === i ? 'win' : 'lose';
+  else if (phase === 'count') clip = 'faceoff';
+  else if (stunned) clip = r.mods.some((m) => m.mult === 0 && match.t < m.until) ? 'frozen' : 'hit';
+  else if (air) { clip = 'jump'; const j = match.t - r.jumpT; time = clips.jump.duration * (r.jumpT >= 0 && j <= cfg.jumpTime ? j / cfg.jumpTime : 0.5); }
+  else if (r.slideT > 0) { clip = 'slide'; time = match.t % clips.slide.duration; }
+  else if (Math.abs(r.lane - r.x) > 0.02) { clip = r.lane > r.x ? 'lane_right' : 'lane_left'; time = clips[clip].duration * clamp(1 - Math.abs(r.lane - r.x), 0, 1); }
+  else time = (r.s / cfg.cruise) % clips.run.duration; // il passo segue i metri percorsi: più veloce corre, più fitte le falcate
+  if (a.clip !== clip) { a.clip = clip; a.t0 = now; }
+  return { clip, time: time ?? now - a.t0 };
+}
+function drawHero(r, now, X, d, stunned) {
+  const i = match.runners.indexOf(r), name = heroOf(i);
+  if (i < 0) return false;
+  if (!figureReady(name)) { loadFigure(name); return false; }
+  const g = proj(X, r.y, d);
+  // la retta dalla camera al petto del corridore: da lì si decide di quanto lo si vede dall'alto e di lato
+  const cx = cam3 ? cam3.x : view.camX, cy = cam3 ? cam3.y : view.camH + view.camY, cz = cam3 ? cam3.z : -CAM_BACK;
+  const vx = X + bendX(d) - cx, vy = r.y + LIFT + ground(d) + 0.9 - cy, vz = d - cz, vl = Math.hypot(vx, vy, vz) || 1;
+  const ga = ctx.globalAlpha;
+  if (match.t < r.shieldUntil) { ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(g.x, g.y - 0.9 * g.k, 1.05 * g.k, 0, 7); ctx.stroke(); ctx.fillStyle = '#60a5fa22'; ctx.fill(); }
+  const blink = stunned && Math.floor(now * 14) % 2 ? 0.55 : 1;
+  ctx.globalAlpha = 1; // il personaggio è sempre pieno: mezzo trasparente (come il pupazzo provvisorio) si legge male
+  const ok = drawFigure(ctx, name, { ...heroPose(r, i, now), x: g.x, y: g.y, k: g.k, dir: [vx / vl, vy / vl, vz / vl], tint: i === ME ? '#5eead4' : '#f472b6', alpha: blink, px: Math.min(devicePixelRatio || 1, 2) });
+  ctx.globalAlpha = ga;
+  return ok;
+}
+
+// ───────── La gara in 3D (world.js) ─────────
+// Qui si traduce lo stato delle regole in "chi c'è, dove e in che posa"; come si disegna lo sa world.js.
+function loadWorld() {
+  const names = [heroOf(0), heroOf(1)], go = $('go');
+  if (opts.view !== 'mercato' || world.state === 'failed') { for (const n of names) loadFigure(n); return; }
+  if (world.state === 'ready') { for (const n of names) world.needHero(n); return; }
+  if (world.state !== 'off') return;
+  go.disabled = true;
+  world.initWorld($('world'), names, (p) => {
+    const done = p < 0 || p >= 1;
+    go.textContent = done ? 'Via!' : `Preparo la strada… ${Math.round(p * 100)}%`;
+    if (done) setTimeout(() => { go.disabled = false; loadWorld(); }, 0);
+  });
+}
+const moves = [0, 1].map(() => ({ clip: '', t0: 0, air: false, slide: false })); // un gesto sopra la corsa: atterraggio, giro, inciampo
+const play = (i, clip, now) => { moves[i].clip = clip; moves[i].t0 = now; };
+const dOf = (i) => match.runners[i].s;
+function gesture(e, now) { // un evento delle regole diventa un gesto e uno sbuffo
+  const r = match.runners[e.p]; if (!r) return;
+  const X = laneX(r.x), at = (o) => world.puff(X, r.y + (o.h ?? 0.1), dOf(e.p), { vs: speedOf(match, r) * 0.6, ...o });
+  if (e.type === 'graze') { // lo sfioro: se è di lato, il giro su sé stesso
+    if (r.dodgeT >= 0 && match.t - r.dodgeT < 0.4) play(e.p, r.lane > r.dodgeFrom ? 'aura_right' : 'aura_left', now);
+    at({ n: 10, h: 0.9, color: [0.72, 1, 0.86], glow: 0.7, size: 0.1, spread: 0.7 });
+  } else if (e.type === 'hit') { play(e.p, e.what === 'low' || e.what === 'barriera' ? 'hit_low' : 'hit', now); at({ n: 14, h: 0.8, size: 0.2, spread: 0.8, up: 2.4 }); if (e.p === ME) shake = 1; }
+  else if (e.type === 'struck') { at({ n: 14, h: 1, color: [1, 0.55, 0.5], glow: 0.6, size: 0.16, spread: 0.9 }); if (e.p === ME) shake = 0.8; }
+  else if (e.type === 'bump') { at({ n: 10, h: 0.9, color: [1, 0.85, 0.5], glow: 0.5, size: 0.13 }); if (e.p === ME) shake = 0.5; }
+  else if (e.type === 'shield') at({ n: 16, h: 1, color: [0.5, 0.78, 1], glow: 0.7, size: 0.13, spread: 1 });
+}
+let shake = 0;
+function pose3(r, i, now) {
+  const clips = world.heroClips(heroOf(i)), cfg = match.cfg, m = moves[i];
+  const air = airborne(match, r), sliding = !air && r.slideT > 0, stunned = isStunned(match, r);
+  if (m.air && !air && !sliding) { play(i, 'land', now); world.puff(laneX(r.x), r.y + 0.05, r.s, { n: 7, vs: speedOf(match, r) * 0.7 }); }
+  if (m.slide && !sliding && !air) play(i, 'rise', now);
+  if (sliding && Math.random() < 0.5) world.puff(laneX(r.x), r.y + 0.05, r.s - 0.3, { n: 1, size: 0.13, vs: speedOf(match, r) * 0.45, up: 0.9, spread: 0.25 });
+  m.air = air; m.slide = sliding;
+  if (match.over) { const c = match.winner === i ? 'win' : 'lose'; if (m.clip !== c) play(i, c, now); return { clip: c, time: now - m.t0 }; }
+  if (stunned && r.mods.some((q) => q.mult === 0 && match.t < q.until)) return { clip: 'frozen', time: 0.25 };
+  if (air) { m.clip = ''; const j = match.t - r.jumpT; return { clip: 'jump', time: clips.jump.duration * (fallK > 0.5 ? 0.5 : r.jumpT >= 0 && j <= cfg.jumpTime ? j / cfg.jumpTime : 0.5) }; }
+  if (sliding) { m.clip = ''; return { clip: 'slide', time: clamp(cfg.slideTime - r.slideT, 0, clips.slide.duration) }; }
+  if (m.clip && now - m.t0 < clips[m.clip].duration) return { clip: m.clip, time: now - m.t0 };
+  m.clip = '';
+  if (Math.abs(r.lane - r.x) > 0.02) { const c = r.lane > r.x ? 'lane_right' : 'lane_left'; return { clip: c, time: clips[c].duration * clamp(1 - Math.abs(r.lane - r.x), 0, 1) }; }
+  return { clip: 'run', time: stride[i] % clips.run.duration };
+}
+// Il passo: cresce con la velocità ma si ferma a cinque appoggi al secondo, come un velocista. Oltre, a 60 fotogrammi
+// ogni passo ne avrebbe quattro o cinque e la corsa sembrerebbe a scatti: la velocità la dicono la strada e il busto.
+const stride = [0, 0], lean = [0, 0];
+function advanceStride(r, i, dt) {
+  const v = speedOf(match, r) / match.cfg.cruise;
+  stride[i] += Math.min(dt, 0.1) * clamp(0.55 + 0.45 * v, 0.6, 1.15);
+  lean[i] += (clamp(0.03 + (v - 1) * 0.1, 0, 0.19) - lean[i]) * Math.min(1, dt * 5);
+}
+function lookAt(pos, to, F, cy) { // una camera libera, per il faccia a faccia e per l'arrivo
+  const x = to[0] - pos[0], y = to[1] - pos[1], z = to[2] - pos[2], l = Math.hypot(x, y, z), fx = x / l, fy = y / l, fz = z / l, hl = Math.hypot(fx, fz), rx = fz / hl, rz = -fx / hl;
+  return { x: pos[0], y: pos[1], z: pos[2], fx, fy, fz, rx, rz, ux: fy * rz, uy: fz * rx - fx * rz, uz: -fy * rx, F, cy, yaw: Math.atan2(fx, fz) };
+}
+const mixCam = (a, b, f) => { // da un'inquadratura all'altra: si mescolano il punto di vista e il punto guardato
+  const g = (c, k) => [c.x, c.y, c.z][k] + [c.fx, c.fy, c.fz][k] * 9, m = (p, q) => p + (q - p) * f;
+  return lookAt([m(a.x, b.x), m(a.y, b.y), m(a.z, b.z)], [0, 1, 2].map((k) => m(g(a, k), g(b, k))), m(a.F, b.F), m(a.cy, b.cy));
+};
+let swing = 0, overAt3 = 0, frameMs = 16, sharp = 1.5, sharpT = 0;
+function renderWorld(me, now, dtReal) {
+  const track = match.track, s = me.s, turn = track.turns[me.turnIdx], corner = turn && turn.s - s < 210 ? turn : null;
+  const cut = turn ? turn.s - s : Infinity, seen = Math.min(FAR, cut);
+  const fog = match.t < me.fogUntil ? clamp(Math.min(match.t - (me.fogUntil - CARDS.nebbia.duration), me.fogUntil - match.t) / 0.4, 0, 1) : 0;
+  // definizione adattiva: se il telefono non tiene i 60, si abbassa la nitidezza, non la fluidità
+  if (dtReal > 0 && dtReal < 0.09) frameMs += (dtReal * 1000 - frameMs) * 0.04;
+  if (now - sharpT > 1.5 && phase === 'race') { sharpT = now; if (frameMs > 20 && sharp > 0.75) sharp = Math.max(0.75, sharp - 0.25); }
+  const zf = fallAt(track, s), fallLeft = zf ? zf.s + zf.len - s : 0;
+  const actors = [];
+  const toGo = phase !== 'count' ? 0 : Math.max(0, net.on ? (net.startAt - serverNow()) / 1000 : startsAt - now);
+  const duelK = phase === 'count' ? ((k) => k * k * (3 - 2 * k))(clamp((toGo - 0.12) / 0.55, 0, 1)) : 0; // 1 = faccia a faccia, 0 = in corsa
+  if (phase === 'race') match.runners.forEach((r, i) => advanceStride(r, i, dtReal));
+  match.runners.forEach((r, i) => {
+    const d = r.s - s; if (r.dead || d < -7 || d > seen + 6) return;
+    const p = phase === 'count' && duelK > 0.02 ? { clip: 'faceoff', time: Math.min(1.78, Math.max(0, 1.95 - toGo)) } : phase === 'count' ? { clip: 'run', time: 0 } : pose3(r, i, now);
+    const side = laneX(i === ME ? r.x : r.x) < 0 ? -1 : 1, X = laneX(ease(r.x));
+    const q = { key: i, name: heroOf(i), x: X + (side * 0.82 - X) * duelK, y: r.y, floor: groundOf(match, r), d: d + 2.2 * duelK, rot: -side * 1.32 * duelK, pitch: Math.max(fallK * 1.25, p.clip === 'run' ? lean[i] : 0), ...p,
+      tint: i === ME ? [0.37, 0.92, 0.83] : [0.96, 0.45, 0.71], ring: phase === 'race' && fallK < 0.3, shield: match.t < r.shieldUntil, mark: i !== ME && phase === 'race' && d > 3 };
+    if (isStunned(match, r) && r.mods.some((m) => m.mult === 0 && match.t < m.until)) q.look = [0.62, 0.85, 1, 0.55]; // fermo: gelato
+    if (r.mods.some((m) => m.mult > 1 && m.card === 'scatto' && match.t < m.until)) for (const k of [1, 2]) actors.push({ ...q, key: `${i}s${k}`, d: d - 0.55 * k, ghost: true, ring: false, shield: false, mark: false, look: [...q.tint, 0.85] });
+    if (match.over && i === ME) q.rot = 0;
+    actors.push(q);
+  });
+  const shots = [];
+  for (const k of match.shots ?? []) {
+    const d = k.s - s; if (d < -7 || d > seen) continue;
+    const foe = k.target === ME, y = levelAt(track, Math.round(k.x), k.s);
+    if (k.card === 'placcatore' || k.card === 'fantasma') {
+      const n = heroOf(k.owner), dur = world.heroClips(n)?.run.duration ?? 0.5;
+      actors.push({ key: `t${k.id}`, name: n, x: laneX(k.x), y, floor: y, d, rot: DUEL_CARDS[k.card].back ? Math.PI : 0, clip: 'run', time: (now * 1.1) % dur, tint: foe ? [1, 0.25, 0.22] : [1, 1, 1], ghost: k.card === 'fantasma', look: foe ? [1, 0.2, 0.18, 0.62] : [0.8, 0.95, 1, 0.6], ring: true });
+    } else shots.push({ card: k.card, x: laneX(k.x), y, d, foe, from: k.card === 'rampino' ? match.runners[k.owner].s + 0.5 - s : undefined });
+  }
+  const obstacles = [];
+  const put = (kind, lane, at, trap) => { const d = at - s; if (d > -9 && d < seen) obstacles.push({ kind, x: laneX(lane), y: levelAt(track, lane, at + 0.01), d, trap }); };
+  for (const o of track.obstacles) put(o.kind, o.lane, o.s, false);
+  for (const tr of match.traps) if (tr.target === ME) for (let l = 0; l < 3; l++) if (tr.lane === null || tr.lane === l) put(tr.kind, l, tr.s, true);
+  const clouds = (match.clouds ?? []).filter((c) => c.target === ME && s < c.s0 && c.s0 - s < seen).map((c) => ({ d: c.s0 - s }));
+
+  // la camera: quella di gara, più lo scossone degli urti, la sterzata nelle svolte, il faccia a faccia e l'arrivo
+  let c = cam3;
+  if (cur.rot) { swing = cur.rot * 1.7; cur.rot = 0; }
+  swing *= Math.exp(-dtReal * 5.5); shake *= Math.exp(-dtReal * 7);
+  if (Math.abs(swing) > 0.005) { const a = swing, px = laneX(ease(me.x)), py = view.camY, turnV = (x, z) => [x * Math.cos(a) + z * Math.sin(a), z * Math.cos(a) - x * Math.sin(a)], [ox, oz] = turnV(c.x - px, c.z), [gx, gz] = turnV(c.fx, c.fz); c = lookAt([px + ox, c.y, oz], [px + ox + gx * 9, c.y + c.fy * 9, oz + gz * 9], c.F, c.cy); }
+  if (duelK > 0) { const t = 1.95 - toGo; c = mixCam(c, lookAt([0.5 - 0.5 * t, 0.78 + 0.1 * t, -2.35 + 0.3 * t], [0, 1.12, 2.2], H * 0.92, H * 0.55), duelK); }
+  if (!match.over) overAt3 = 0; else { overAt3 ||= now; const k = clamp((now - overAt3) / 0.9, 0, 1), f = k * k * (3 - 2 * k), px = laneX(ease(me.x)), a = 0.5 + 2.5 * f, y = me.y; c = mixCam(c, lookAt([px + 3.1 * Math.sin(a), y + 1.25, -3.1 * Math.cos(a)], [px, y + 1.02, 0], H * 0.95, H * 0.52), f); }
+  if (shake > 0.02) c = { ...c, y: c.y + Math.sin(now * 71) * 0.09 * shake, x: c.x + Math.sin(now * 53) * 0.07 * shake };
+  const v = speedOf(match, me) / match.cfg.cruise, boost = me.mods.some((m) => m.mult > 1 && match.t < m.until), rush = clamp((v - 1.25) / 1.4 + (boost ? 0.35 : 0) + fallK * 0.5, 0, 1);
+  world.drawWorld({ track, cfg: match.cfg, s, now, dt: dtReal, cam: c, W, H, px: Math.min(devicePixelRatio || 1, sharp), roll: cam.roll * (1 - duelK), feet: view.feet, yaw: c.yaw + terrain.head, horizon: c.cy + (c.F * c.fy) / Math.hypot(c.fx, c.fz),
+    actors, obstacles, shots, clouds, fall: fallK, mist: [CARDS.nebbia.dist + 6, fog], cut, corner, veil: fallLeft > 0 && fallK > 0.2 ? fallLeft : undefined, below: 16 / (Math.max(0, fallLeft) + 9), speed: phase === 'race' ? rush : 0 });
+  ctx.clearRect(0, 0, W, H);
+  if (phase === 'race' && rush > 0.3 && !match.over) speedLines(now, rush, c.cy);
+  if (phase === 'race') drawEdges(me, now);
+  if (fx.flash > 0.02) { ctx.globalAlpha = fx.flash * 0.22; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; fx.flash *= Math.exp(-dtReal * 7); }
+}
+// La vetrina: dietro al menu, il personaggio scelto in mezzo alla via, con la gente attorno.
+function renderStage(now, dtReal) {
+  const name = heroOf(ME), track = MODES.duello.track, a = 0.32 * Math.sin(now * 0.35) + 2.75, R = 3.55;
+  if (!world.needHero(name)) return;
+  const clips = world.heroClips(name), T = clips.faceoff.duration, t = (now * 0.75) % (2 * T), c = lookAt([R * Math.sin(a), 1.28, -R * Math.cos(a)], [0, 0.98, 0], H * 0.92, H * 0.43);
+  world.drawWorld({ track, cfg: DEFAULT_CONFIG, s: 6, now, dt: dtReal, cam: c, W, H, px: Math.min(devicePixelRatio || 1, sharp), roll: 0, feet: H * 0.8, yaw: c.yaw, horizon: c.cy + (c.F * c.fy) / Math.hypot(c.fx, c.fz),
+    actors: [{ key: 'stage', name, x: 0, y: 0, floor: 0, d: 0, rot: 0, clip: 'faceoff', time: t < T ? t : 2 * T - t, tint: [0.37, 0.92, 0.83], ring: true }], obstacles: [], shots: [], clouds: [], fall: 0, mist: [60, 0], cut: Infinity, corner: null, speed: 0, below: 0 });
+  ctx.clearRect(0, 0, W, H);
+}
+function speedLines(now, k, cy) { // le linee di velocità dei manga: cunei bianchi dai bordi verso il punto di fuga
+  const n = Math.floor(now * 18), R = Math.hypot(W, H) * 0.62; let q = (n * 7919) % 233280;
+  const rnd = () => (q = (q * 9301 + 49297) % 233280) / 233280;
+  ctx.fillStyle = `rgba(255,252,240,${0.16 + 0.34 * k})`; ctx.beginPath();
+  for (let i = 0; i < 22; i++) { const a = rnd() * 6.283, w = 0.006 + rnd() * 0.014, r = R * (0.62 + rnd() * 0.3 - 0.12 * k); ctx.moveTo(W / 2 + Math.cos(a) * r, cy + Math.sin(a) * r); ctx.lineTo(W / 2 + Math.cos(a - w) * R * 1.5, cy + Math.sin(a - w) * R * 1.5); ctx.lineTo(W / 2 + Math.cos(a + w) * R * 1.5, cy + Math.sin(a + w) * R * 1.5); }
+  ctx.fill();
+}
+
 // Vista a sagome. Un blocco della scena (sceneOf) disegnato così com'è: le sue misure sono quelle delle regole.
-const BOX_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8', me: '#5eead4', rival: '#f472b6', ramp: '#a3e635', cloud: '#cbd5e1' };
+const BOX_COLOR = { low: '#f59e0b', high: '#22d3ee', wall: '#94a3b8', van: '#94a3b8', me: '#5eead4', rival: '#f472b6', ramp: '#a3e635', cloud: '#cbd5e1' };
 const BOX_NAME = { low: 'barriera', high: 'portale', wall: 'muro', me: 'io', rival: 'rivale', ramp: 'rampa' };
 function drawShape(e, s, near, alpha = 1) {
   const b = e.box, d0 = Math.max(b.s0 - s, near + 0.3), d1 = b.s1 - s;
@@ -761,6 +962,7 @@ function render(now, dtReal, p = ME) {
   cam3 = null;
   if (low) aimCamera(me, dtReal);
   cur.rot *= Math.exp(-dtReal * 6);
+  if (low && three()) return renderWorld(me, now, dtReal);
   ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.translate(W / 2, view.feet); ctx.rotate(cur.rot + cam.roll); ctx.translate(-W / 2, -view.feet);
 
@@ -796,10 +998,14 @@ function render(now, dtReal, p = ME) {
     if (e.kind === 'runner' && e.pose === 'out') continue;
     const d = e.box.s0 - s; if (e.box.s1 - s < near + 0.4 || d > far) continue;
     if (e.kind === 'cloud' && s >= e.box.s0) continue; // dentro la nuvola: la vedo come nebbia, non come blocco
-    const hint = (e.kind === 'obstacle' || e.kind === 'trap') && e.sub !== 'wall' && d > 1; // la striscia a terra che annuncia il gesto
+    const hint = (e.kind === 'obstacle' || e.kind === 'trap') && e.sub !== 'wall' && e.sub !== 'van' && d > 1; // la striscia a terra che annuncia il gesto
     items.push({ d: e.kind === 'runner' ? (e.box.s0 + e.box.s1) / 2 - s + (e.sub === 'me' ? 0 : 0.002) : d + (e.kind === 'shot' ? 0.001 : 0), draw: () => {
-      if (hint) lifted(e.box.y0 - (e.sub === 'high' ? 0.75 : 0), () => quad([proj(e.box.x0, 0, Math.max(d - 7, 0.3)), proj(e.box.x1, 0, Math.max(d - 7, 0.3)), proj(e.box.x1, 0, Math.max(d, 0.3)), proj(e.box.x0, 0, Math.max(d, 0.3))], BOX_COLOR[e.sub] + '55'));
+      if (hint) lifted(e.box.y0 - (e.sub === 'high' ? 1 : 0), () => quad([proj(e.box.x0, 0, Math.max(d - 7, 0.3)), proj(e.box.x1, 0, Math.max(d - 7, 0.3)), proj(e.box.x1, 0, Math.max(d, 0.3)), proj(e.box.x0, 0, Math.max(d, 0.3))], BOX_COLOR[e.sub] + '55'));
       drawShape(e, s, near, e.kind === 'cloud' ? 0.9 : e.kind === 'trap' && !e.solid ? 0.4 : 1);
+      if (e.kind === 'runner') { // dentro la sagoma, il personaggio: si vede se il modello sta nelle misure delle regole
+        const r = match.runners[e.sub === 'me' ? p : 1 - p];
+        drawHero(r, now, laneX(ease(r.x)), r.s - s, isStunned(match, r));
+      }
     } });
   }
   const zoneTurn = turn && !me.turned ? turn : null;
@@ -989,7 +1195,7 @@ function frame(ms) {
   const now = ms / 1000, dtReal = Math.min(0.1, now - last || 0);
   last = now;
   if (!view || W !== app.clientWidth || H !== app.clientHeight) resize();
-  if (match) {
+  if (match && phase !== 'deck') {
     if (net.on && phase === 'count') { // in rete il via lo dà l'orologio del server, uguale per i due
       const left = (net.startAt - serverNow()) / 1000;
       if (left > 0) $('count').textContent = Math.ceil(Math.min(3, left)); else { show('race'); toast('Via!', '#5eead4'); }
@@ -1021,13 +1227,15 @@ function frame(ms) {
       match = live;
     }
     updateHud(now);
-  } else { ctx.fillStyle = '#0b1026'; ctx.fillRect(0, 0, W, H); }
+  }
+  if (phase === 'deck') { if (world.state === 'ready') renderStage(now, dtReal); else { ctx.fillStyle = '#0b1026'; ctx.fillRect(0, 0, W, H); } }
   requestAnimationFrame(frame);
 }
 
 rivalDeck = randomDeck();
 $('ver').textContent = DEFAULT_CONFIG.version.replace('runner-', 'versione ');
-drawDeckScreen();
+drawDeckScreen(); drawHeroes();
 resize();
+loadWorld(); // i modelli si scaricano mentre si guarda il mazzo
 requestAnimationFrame(frame);
-window.__runner = { scene: () => (match ? sceneOf(match, ME) : []), get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, bench: (n = 100) => { const t0 = performance.now(); for (let i = 0; i < n; i++) render(nowS(), 0); return (performance.now() - t0) / n; }, get ui() { return ui; }, get net() { return net; } };
+window.__runner = { world, scene: () => (match ? sceneOf(match, ME) : []), get match() { return match; }, get phase() { return phase; }, act: (a) => runAction(a), playSlot, bench: (n = 100) => { const t0 = performance.now(); for (let i = 0; i < n; i++) render(nowS(), 0); return (performance.now() - t0) / n; }, get ui() { return ui; }, get net() { return net; } };

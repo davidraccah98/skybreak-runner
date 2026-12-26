@@ -7,13 +7,15 @@ const col = (lane) => (1 << lane) | (1 << (3 + lane)) | (1 << (6 + lane));
 // Le sagome degli ostacoli, in metri sopra il piano della loro corsia: da y0 a y1. Larghezza: config box.obHalf.
 export const OBSTACLE_SHAPES = {
   low: { y0: 0, y1: 0.95 }, // barriera bassa: si salta
-  high: { y0: 0.75, y1: 2.5 }, // portale: si passa sotto in scivolata
+  high: { y0: 1, y1: 2.5 }, // portale: si passa sotto in scivolata
   wall: { y0: 0, y1: 2.7 }, // muro: si cambia corsia
+  van: { y0: 0, y1: 2.7 }, // furgone fermo di traverso a un incrocio: un pezzo per corsia, non si salta
 };
 export const KIND_MASK = {
   low: (lane) => col(lane) & (ROW_RUN | ROW_SLIDE), // barriera bassa: si salta
   high: (lane) => col(lane) & (ROW_JUMP | ROW_RUN), // barriera sospesa: si passa in scivolata
   wall: (lane) => col(lane), // muro: si cambia corsia
+  van: (lane) => col(lane),
 };
 
 // scale: moltiplica tutte le distanze (la stessa mappa a una velocità di crociera diversa).
@@ -32,7 +34,7 @@ export function buildTrack({ id, name, length, items, scale = 1 }) {
     else if (it.kind === 'pickup') pickups.push({ id: `k${pickups.length}`, s: it.s, lane: it.lane, card: it.card });
     else if (it.kind === 'ramp') ramps.push({ s: it.s, len: it.len ?? 6, lane: it.lane });
     else for (const lane of it.lanes) {
-      obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? (it.kind === 'wall' ? 6 : 1.5), kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
+      obstacles.push({ id: `e${obstacles.length}`, s: it.s, len: it.len ?? (it.kind === 'wall' ? 6 : it.kind === 'van' ? 2.1 : 1.5), kind: it.kind, lane, mask: KIND_MASK[it.kind](lane), lethal: false });
     }
   }
   obstacles.sort((a, b) => a.s - b.s);
@@ -201,8 +203,31 @@ export const SAMPLE_TRACK = buildTrack({ id: 'campione-2', name: 'Pista campione
 const MORIS_REMOVED = new Set([95, 170, 235, 470, 655, 1050, 1420, 1865, 2062, 2140, 2295]);
 const OBSTACLE_KINDS = new Set(['low', 'high', 'wall']);
 const MORIS_ROAD = SAMPLE_ITEMS.filter((it) => !(OBSTACLE_KINDS.has(it.kind) && MORIS_REMOVED.has(it.s)));
-// Pista del Duello: la strada della Moris, senza carte da raccogliere (il mazzo si sceglie prima).
-export const DUEL_TRACK = buildTrack({ id: 'duello-1', name: 'Pista Duello', length: 2400, items: MORIS_ROAD });
+// Pista del Duello: la strada della Moris resa una città (25/12). Cambia dove serve a darle un senso:
+//  - agli incroci dei metri 352, 1464 e 2280 un furgone di traverso chiude le due corsie d'asfalto; resta il marciapiede;
+//  - prima della caduta libera un ponteggio (994-1050) porta sui tetti, si corre fra le terrazze e ci si butta nel cortile.
+const DUEL_CHANGED = new Set([360, 1050, 1100, 1470, 1565]);
+export const DUEL_ITEMS = [
+  ...MORIS_ROAD.filter((it) => !(OBSTACLE_KINDS.has(it.kind) && DUEL_CHANGED.has(it.s))),
+  { s: 359, kind: 'van', lanes: [1, 2] },
+  { s: 994, kind: 'slope', len: 56, grade: 0.3 }, // il ponteggio: 13 metri più su
+  { s: 1074, kind: 'wall', lanes: [0, 1] }, // sui tetti
+  { s: 1114, kind: 'wall', lanes: [1, 2] },
+  { s: 1471, kind: 'van', lanes: [1, 2] },
+  { s: 1565, kind: 'wall', lanes: [0] }, // in discesa: qui è chiuso il marciapiede
+  { s: 2287, kind: 'van', lanes: [1, 2] },
+];
+export const DUEL_TRACK = buildTrack({ id: 'duello-2', name: 'Pista Duello', length: 2400, items: DUEL_ITEMS });
+// La città: isolati e incroci, in metri. Non sono regole: servono a chi disegna (e ai test, che controllano che ogni
+// furgone stia in un incrocio e che il ponteggio finisca dove cominciano i tetti).
+export const CITY = {
+  crossings: [96, 232, 352, 776, 936, 1464, 1696, 1912, 2136, 2280], crossLen: 16,
+  scaffold: { s: 994, len: 56 }, roofs: { s: 1050, len: 150 },
+  blocks: [ // da dove comincia ogni isolato e che carattere ha
+    { s: -200, id: 'mercato' }, { s: 112, id: 'case' }, { s: 248, id: 'caffe' }, { s: 368, id: 'officine' }, { s: 598, id: 'collina' },
+    { s: 792, id: 'botteghe' }, { s: 952, id: 'cantiere' }, { s: 1350, id: 'piazza' }, { s: 1480, id: 'musica' }, { s: 1712, id: 'negozi' },
+    { s: 1928, id: 'fabbriche' }, { s: 2152, id: 'teatri' }, { s: 2296, id: 'arrivo' }],
+};
 export const MORIS_TRACK = buildTrack({
   id: 'moris-1', name: 'Pista Moris', length: 2400,
   items: [
